@@ -31,7 +31,7 @@ INSTALL_FLAG="${INSTALL_DIR}/.installed"
 MEDIA_ROOT="/mnt/media"
 
 # ── Version ───────────────────────────────────────────────────────────────────
-FRIENDBOX_VERSION="3.8.4"
+FRIENDBOX_VERSION="3.9.0"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 info()    { echo -e "${CYAN}[INFO]${RESET}  $*"; }
@@ -7205,6 +7205,13 @@ full_install() {
     fi
   fi
 
+  _desktop_sleep_prompt
+  echo ""
+  info "Boot self-check:"
+  _boot_selfcheck
+  if (( _SELFCHECK_PROBLEMS > 0 )); then
+    warn "${_SELFCHECK_PROBLEMS} item(s) above need attention — 'friendbox --status' repeats this check any time."
+  fi
   echo ""
   print_urls
 }
@@ -7585,7 +7592,8 @@ full_reset() {
             "$COMPOSE_OVERRIDE" "${INSTALL_DIR}/.media_on_os_disk_ok" "${INSTALL_DIR}/.media_paths_notice"; do
     [[ -f "$sf" ]] && rm -f "$sf" && info "  Removed: ${sf}"
   done
-  rm -rf "${INSTALL_DIR}/.prev" "${INSTALL_DIR}"/.rollback.* "${INSTALL_DIR}/.log_opts_set" "${INSTALL_DIR}/.zswap_notice" 2>/dev/null || true
+  rm -rf "${INSTALL_DIR}/.prev" "${INSTALL_DIR}"/.rollback.* "${INSTALL_DIR}/.log_opts_set" "${INSTALL_DIR}/.zswap_notice" "${INSTALL_DIR}/.sleep_prompted" 2>/dev/null || true
+  _sleep_guard_disable >/dev/null 2>&1 || true
 
   # Remove system tuning files if they exist
   local _tune_conf="/etc/sysctl.d/99-friendbox.conf"
@@ -8514,7 +8522,12 @@ setup_system_tuning() {
     echo "  3) Revert to kernel defaults"
     echo "  4) Docker image prune (reclaim disk from unused layers)"
     echo "  5) zram swap: $(_zram_active && echo 'ACTIVE — choose to disable' || echo 'not active — choose to enable') (automatic by default)"
-    echo "  6) Back"
+    if _is_desktop; then
+      echo "  6) Desktop sleep: $(_sleep_masked && echo 'DISABLED — choose to restore' || echo 'enabled — choose to disable') (an idle desktop suspends and takes services offline)"
+    else
+      echo -e "  ${DIM}6) Desktop sleep: not a desktop host${RESET}"
+    fi
+    echo "  7) Back"
     echo ""
     read -rp "  Choice: " choice
     case "$choice" in
@@ -8523,10 +8536,224 @@ setup_system_tuning() {
       3) _tuning_revert                || true; pause ;;
       4) _tuning_docker_prune          || true; pause ;;
       5) _zram_toggle                  || true; pause ;;
-      6) return ;;
+      6) if _is_desktop; then _sleep_guard_toggle || true; else warn "This host does not boot to a graphical login."; fi; pause ;;
+      7) return ;;
       *) warn "Invalid choice."; sleep 1 ;;
     esac
   done
+}
+
+# =============================================================================
+#  Desktop hosts, boot self-check and status report  (3.9.0)
+# =============================================================================
+
+# Read one KEY from .env without sourcing it (a bad line can never run code here).
+_envget() {
+  grep -m1 "^$1=" "${ENV_FILE}" 2>/dev/null | cut -d= -f2- | tr -d '"'"'"' \r'
+}
+
+# True on a host that boots to a graphical login (Ubuntu Desktop / GNOME). A desktop differs from
+# a server in one way that matters here: it suspends itself when idle, which takes every service offline.
+_is_desktop() {
+  [[ "$(systemctl get-default 2>/dev/null)" == "graphical.target" ]] || return 1
+  systemctl list-unit-files --no-legend 2>/dev/null | grep -qE '^(gdm3?|sddm|lightdm)\.service'
+}
+
+_SLEEP_UNITS=(sleep.target suspend.target hibernate.target hybrid-sleep.target)
+
+_sleep_masked() {
+  local u
+  for u in "${_SLEEP_UNITS[@]}"; do
+    [[ "$(systemctl is-enabled "$u" 2>/dev/null)" == "masked" ]] || return 1
+  done
+}
+
+# Opt-in: stop the host suspending/hibernating. Screen blanking and the lock screen are unaffected.
+# Only units Friendbox masked are ever unmasked again (marker file), so a mask the admin set
+# themselves is never undone.
+_sleep_guard_enable() {
+  if _sleep_masked; then
+    info "Sleep is already disabled on this host."
+    return 0
+  fi
+  systemctl mask "${_SLEEP_UNITS[@]}" >/dev/null 2>&1 \
+    || { warn "Could not mask the sleep targets."; return 1; }
+  mkdir -p "$INSTALL_DIR" 2>/dev/null || true
+  touch "${INSTALL_DIR}/.sleep_masked" 2>/dev/null || true
+  success "Automatic suspend and hibernate are disabled — the server stays online while the desktop idles."
+}
+
+_sleep_guard_disable() {
+  if [[ ! -f "${INSTALL_DIR}/.sleep_masked" ]]; then
+    if _sleep_masked; then
+      info "Sleep is masked, but not by Friendbox — leaving it as it is."
+    else
+      info "Friendbox has not disabled sleep on this host."
+    fi
+    return 0
+  fi
+  systemctl unmask "${_SLEEP_UNITS[@]}" >/dev/null 2>&1 || true
+  rm -f "${INSTALL_DIR}/.sleep_masked"
+  success "Sleep restored to the system default."
+}
+
+_sleep_guard_toggle() {
+  require_root || return 1
+  if _sleep_masked; then _sleep_guard_disable; else _sleep_guard_enable; fi
+}
+
+# Asked once during Full Install, desktop hosts only. Default is No: it changes how the machine behaves.
+_desktop_sleep_prompt() {
+  _is_desktop || return 0
+  _sleep_masked && return 0
+  [[ -f "${INSTALL_DIR}/.sleep_prompted" ]] && return 0
+  touch "${INSTALL_DIR}/.sleep_prompted" 2>/dev/null || true
+  echo ""
+  echo -e "  ${BOLD}${YELLOW}Desktop detected${RESET}"
+  echo -e "  ${DIM}Ubuntu Desktop suspends itself after a period of inactivity. While suspended, Jellyfin,${RESET}"
+  echo -e "  ${DIM}downloads and every other service are unreachable until someone wakes the machine.${RESET}"
+  echo -e "  ${DIM}Disabling suspend/hibernate keeps the server online (screen blanking still works).${RESET}"
+  echo -e "  ${DIM}You can change this later: System performance tuning → option 6.${RESET}"
+  local yn
+  read -rp "  Disable automatic suspend/hibernate on this machine? [y/N] " yn
+  if [[ "${yn:-n}" =~ ^[Yy]$ ]]; then _sleep_guard_enable || true; fi
+}
+
+# Boot self-check. Looks for the class of failure behind the 3.8.3 desktop login loop:
+# an ordering cycle makes systemd silently drop a job at boot. Read-only.
+# _BOOT_TARGET lets tests point it at a probe target.
+_SELFCHECK_PROBLEMS=0
+_boot_selfcheck() {
+  _SELFCHECK_PROBLEMS=0
+  local out
+
+  if ! command -v systemd-analyze >/dev/null 2>&1; then
+    echo -e "  ${DIM}○ systemd-analyze not found — boot check skipped${RESET}"
+    return 0
+  fi
+
+  out=$(timeout 60 systemd-analyze verify "${_BOOT_TARGET:-default.target}" 2>&1 | grep -i 'ordering cycle' || true)
+  if [[ -n "$out" ]]; then
+    echo -e "  ${RED}✘ Ordering cycle in the boot configuration:${RESET}"
+    echo "$out" | head -5 | sed 's/^/      /'
+    _SELFCHECK_PROBLEMS=$((_SELFCHECK_PROBLEMS+1))
+  else
+    echo -e "  ${GREEN}✔ No ordering cycles in the boot configuration${RESET}"
+  fi
+
+  out=$(journalctl -b -p 4 --no-pager -q 2>/dev/null | grep -i 'ordering cycle' | head -3 || true)
+  if [[ -n "$out" ]]; then
+    echo -e "  ${RED}✘ This boot logged an ordering cycle:${RESET}"
+    echo "$out" | cut -c1-160 | sed 's/^/      /'
+    _SELFCHECK_PROBLEMS=$((_SELFCHECK_PROBLEMS+1))
+  else
+    echo -e "  ${GREEN}✔ No ordering cycle logged this boot${RESET}"
+  fi
+
+  local u uf
+  for u in friendbox-zram.service friendbox-thp.service; do
+    uf="/etc/systemd/system/${u}"
+    [[ -f "$uf" ]] || continue
+    out=$(timeout 30 systemd-analyze verify "$uf" 2>&1 | grep -v '^$' | head -4 || true)
+    if [[ -n "$out" ]]; then
+      echo -e "  ${YELLOW}! ${u} has warnings:${RESET}"
+      echo "$out" | cut -c1-160 | sed 's/^/      /'
+      _SELFCHECK_PROBLEMS=$((_SELFCHECK_PROBLEMS+1))
+    fi
+  done
+
+  out=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | head -8 || true)
+  if [[ -n "$out" ]]; then
+    echo -e "  ${YELLOW}! Failed units:${RESET}"
+    echo "$out" | sed 's/^/      /'
+    _SELFCHECK_PROBLEMS=$((_SELFCHECK_PROBLEMS+1))
+  else
+    echo -e "  ${GREEN}✔ No failed systemd units${RESET}"
+  fi
+  return 0
+}
+
+# Read-only report: `friendbox --status` or main menu option 21. Works without root or a terminal
+# for everything except what Docker itself restricts.
+status_report() {
+  local ok="${GREEN}✔${RESET}" no="${YELLOW}○${RESET}" v
+
+  echo -e "${BOLD}${CYAN}Friendbox ${FRIENDBOX_VERSION} — status${RESET}"
+  echo ""
+  echo -e "  ${BOLD}System${RESET}"
+  v=$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-unknown}")
+  echo "    OS           ${v:-unknown}, kernel $(uname -r)"
+  if _is_desktop; then echo "    Host type    desktop (graphical login)"; else echo "    Host type    server / headless"; fi
+  if _is_desktop; then
+    if _sleep_masked; then echo -e "    Sleep        ${ok} disabled (server stays online)"
+    else echo -e "    Sleep        ${no} enabled — an idle desktop may suspend and take services offline (menu 19 → 6)"; fi
+  fi
+  if _zram_active; then echo -e "    Swap         ${ok} zram active"
+  elif _zswap_on; then echo -e "    Swap         ${no} zswap on, zram not used"
+  else echo -e "    Swap         ${no} zram not active"; fi
+
+  echo ""
+  echo -e "  ${BOLD}Friendbox${RESET}"
+  if ! is_installed; then
+    echo -e "    ${no} Not installed yet (run option 1)"
+  else
+    v=$(_envget AUTO_UPDATE)
+    case "${v,,}" in 0|false|no|off) echo "    Auto-update  off" ;; *) echo "    Auto-update  on" ;; esac
+    if [[ -f "${INSTALL_DIR}/.last_update_check" ]]; then
+      local _t _n; _t=$(cat "${INSTALL_DIR}/.last_update_check" 2>/dev/null || echo 0); _n=$(date +%s)
+      [[ "$_t" =~ ^[0-9]+$ ]] && echo "    Last check   $(( (_n - _t) / 60 )) min ago"
+    fi
+    if [[ -f "${INSTALL_DIR}/.prev/setup.sh" ]]; then
+      v=$(grep -m1 '^FRIENDBOX_VERSION=' "${INSTALL_DIR}/.prev/setup.sh" 2>/dev/null | cut -d'"' -f2)
+      echo "    Rollback     version ${v:-?} saved (menu 20)"
+    else
+      echo "    Rollback     nothing saved"
+    fi
+    v=$(_envget MEDIA_ROOT)
+    if [[ -n "$v" ]]; then
+      echo "    Media root   $v ($(findmnt -no FSTYPE "$v" 2>/dev/null || echo 'not a mount point'))"
+    fi
+    if [[ -f "${INSTALL_DIR}/traefik/dynamic/tls.yml" || -f "$(_envget CONFIG_ROOT)/traefik/dynamic/tls.yml" ]]; then
+      echo -e "    TLS policy   ${ok} TLS 1.2 minimum"
+    fi
+    echo "    Network MTU  $(_envget MEDIANET_MTU | sed 's/^$/1420 (default)/')"
+  fi
+
+  echo ""
+  echo -e "  ${BOLD}Docker${RESET}"
+  if command -v docker >/dev/null 2>&1; then
+    echo "    Version      $(docker --version 2>/dev/null | sed 's/Docker version //; s/,.*//')"
+    if [[ -f /etc/docker/daemon.json ]]; then
+      grep -q '"userland-proxy": *false' /etc/docker/daemon.json 2>/dev/null \
+        && echo "    daemon.json  userland-proxy off" || echo "    daemon.json  userland-proxy default"
+      grep -q '"log-opts"' /etc/docker/daemon.json 2>/dev/null && echo "    daemon.json  log rotation set"
+    fi
+    local _ps
+    if _ps=$(docker ps --format '{{.Names}}|{{.Status}}' 2>/dev/null); then
+      local _run _unh
+      _run=$(grep -c . <<<"$_ps" || true)
+      _unh=$(grep -c '(unhealthy)' <<<"$_ps" || true)
+      echo "    Containers   ${_run} running, $(grep -c '(healthy)' <<<"$_ps" || true) healthy, ${_unh} unhealthy"
+      if (( _unh > 0 )); then
+        grep '(unhealthy)' <<<"$_ps" | cut -d'|' -f1 | sed 's/^/                 ✘ /'
+      fi
+    else
+      echo "    Containers   (Docker not reachable — daemon stopped, or run with sudo)"
+    fi
+  else
+    echo -e "    ${no} Docker not installed"
+  fi
+
+  echo ""
+  echo -e "  ${BOLD}Boot self-check${RESET}"
+  _boot_selfcheck
+  echo ""
+  if (( _SELFCHECK_PROBLEMS > 0 )); then
+    echo -e "  ${YELLOW}${_SELFCHECK_PROBLEMS} item(s) need attention.${RESET} See Troubleshooting in the README."
+    return 1
+  fi
+  echo -e "  ${GREEN}All checks passed.${RESET}"
+  return 0
 }
 
 # =============================================================================
@@ -8593,6 +8820,7 @@ main_menu() {
     echo "  18) Full Reset (wipe everything)"
     echo "  19) System performance tuning"
     echo "  20) Roll back last update"
+    echo "  21) Status & boot self-check"
     echo "   q) Quit"
     echo ""
     read -rp "Select option: " opt
@@ -8627,6 +8855,7 @@ main_menu() {
       18) full_reset                      || true; pause ;;
       19) setup_system_tuning                    ;;   # has its own loop+return
       20) rollback_update                 || true; pause ;;
+      21) status_report                   || true; pause ;;
       q|Q) echo "Goodbye!"; exit 0 ;;
       *) warn "Invalid option '$opt'"; sleep 1 ;;
     esac
@@ -8740,7 +8969,11 @@ for _arg in "$@"; do
   fi
 done
 
-if _script_is_piped; then
+if [[ "${1:-}" == "--status" ]]; then
+  # Read-only: no root, no terminal, no update check, no OS gate.
+  status_report
+  exit $?
+elif _script_is_piped; then
   # Piped via `curl | bash` (the script is read from stdin, not from a file) — bootstrap only
   echo -e "${BOLD}${CYAN}Friendbox Setup — Bootstrap${RESET}"
   echo ""

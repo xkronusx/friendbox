@@ -1,6 +1,6 @@
 # 📦 Friendbox
 
-A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.8.4**
+A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.9.0**
 
 **Includes:** Traefik · Portainer · Plex · Jellyfin · Sonarr · Radarr · Prowlarr · Bazarr · Lidarr · qBittorrent · qBittorrentVPN · DelugeVPN · NZBGet · Seerr · Ombi · Home Assistant · Heimdall · FileZilla · Doplarr · UniFi Network · Actual Budget · WireGuard Easy · Fail2ban · TeamSpeak 6 · Mumble · AMP (game servers) · NetbootXYZ
 
@@ -17,6 +17,20 @@ A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS an
 | **Domain** | A registered domain or free DuckDNS subdomain (e.g. `myhome.duckdns.org`) |
 
 > Friendbox 3.x **refuses to run** on anything older than Ubuntu 26.04 (including 24.04 LTS) and on non-Ubuntu systems. There is no override. It is built for Linux 7.0+, cgroup v2, Docker 29 and amd64: Full Install **warns** (it does not stop) if the kernel is older than 7.0, cgroup v2 is off, Docker is older than 29 or the architecture is not amd64. On an older Ubuntu, upgrade first with `sudo do-release-upgrade`.
+
+---
+
+## 🆕 What's new in 3.9.0
+
+Desktop hosts and a way to check the machine. Nothing here changes an existing install until you use it.
+
+| Change | Details |
+|---|---|
+| **`friendbox --status`** | A read-only report you can run any time, with or without `sudo`, over ssh or locally: OS and kernel, desktop or server, swap state, auto-update and rollback state, media root filesystem, Docker version and daemon settings, running / healthy / unhealthy container counts, and the boot self-check below. Exit code 1 if anything needs attention. Also main menu option 21. |
+| **Boot self-check** | Runs `systemd-analyze verify` on the default boot target and looks for *ordering cycles* (the fault behind the 3.8.3 desktop login loop), reads this boot's journal for the same, verifies Friendbox's own systemd units and lists failed units. Read-only. It runs at the end of Full Install and inside `--status`. The detector was tested against the pre-3.8.3 zram unit (flagged) and the fixed one (clean). |
+| **Desktop hosts** | On a machine that boots to a graphical login, Full Install explains that Ubuntu Desktop suspends itself when idle (which takes Jellyfin, downloads and every other service offline) and offers, default No, to disable suspend and hibernate. It masks `sleep.target`, `suspend.target`, `hibernate.target` and `hybrid-sleep.target`; screen blanking and the lock screen still work. Change it later in *System performance tuning → option 6*. Friendbox only ever unmasks what it masked itself, and Full Reset restores it. |
+
+> **Desktop hosts are a supported setup, but not one the author could test on real hardware.** The sleep guard and the status report were tested with stubbed `systemctl` output and with `systemd-analyze` against a model of the boot order, not on a GNOME session. If something behaves differently on your desktop, send the output of `friendbox --status`.
 
 ---
 
@@ -672,8 +686,9 @@ All containers share the `medianet` Docker bridge and communicate by container n
 | 16 | Backup & Restore | Create (verified by reading it back), restore, and delete timestamped config backups; optionally copy each one to a second disk or share. Backups stored in `/opt/friendbox/backups/`. |
 | 17 | Teardown | Stops and removes containers (including ones you deselected earlier), removes Docker network. Config and data preserved. |
 | 18 | Full Reset | Uninstalls everything — containers, images, configs, tuning, zram swap and the `friendbox` binary. Media files and backups are NOT deleted. Requires typing `RESET` to confirm. The config folder is not deleted if `CONFIG_ROOT` is `/`, a system directory, a home directory, a mount point or contains your media root. |
-| 19 | System performance tuning | Apply or revert host kernel tunings optimised for a Docker media server workload (swappiness, dirty ratios, socket buffers, BBR congestion control, connection-tracking limit, inotify limits, THP, Docker pull concurrency). Shows current values, swap/zram status and Docker daemon settings; option 5 toggles zram swap. Revert restores the values that were active before tuning. |
+| 19 | System performance tuning | Apply or revert host kernel tunings optimised for a Docker media server workload (swappiness, dirty ratios, socket buffers, BBR congestion control, connection-tracking limit, inotify limits, THP, Docker pull concurrency). Shows current values, swap/zram status and Docker daemon settings; option 5 toggles zram swap; option 6 (desktop hosts only) disables or restores automatic suspend. Revert restores the values that were active before tuning. |
 | 20 | Roll back last update | Restores the `setup.sh` and `docker-compose.yml` that the last update replaced (saved in `/opt/friendbox/.prev`), switches auto-update off and relaunches. Run it again to go forward. |
+| 21 | Status & boot self-check | Same read-only report as `friendbox --status`: versions, desktop/server, sleep and swap state, Docker settings, container health and the boot self-check. |
 
 > **Options 10–17 are blocked until Full Install has been completed.** The menu header shows `✔ INSTALLED` or `○ NOT YET INSTALLED`.
 
@@ -739,6 +754,10 @@ Every `sudo friendbox` launch downloads the latest `docker-compose.yml` and `set
 ### Roll back an update
 
 Menu option 20 undoes the last update that changed `setup.sh` or `docker-compose.yml`. The replaced files are kept in `/opt/friendbox/.prev` (root only) and checked before use. It switches auto-update off (`AUTO_UPDATE=0` in `.env`); remove that line to resume updates. Running the option again returns to the newer version. Containers are not touched, so use Redeploy (option 12) afterwards to apply a restored compose file. Only one earlier version is kept.
+
+### Check the machine
+
+`friendbox --status` prints a read-only health report (no root needed) and exits 1 if the boot self-check finds an ordering cycle, a failed systemd unit or a unit warning. Use it first when something looks wrong after a reboot.
 
 ### Pull latest container images
 
@@ -976,6 +995,9 @@ sudo /opt/friendbox/scripts/redeploy.sh --health      # health check + CPU/memor
 - Regenerate client configs after changing any settings.
 
 **Black screen or login loop on a desktop install (log shows `Found ordering cycle … friendbox-zram.service`)**
+
+Run `friendbox --status` first: its boot self-check reports any ordering cycle on the machine.
+
 - Affects Friendbox 3.8.2 and earlier on Ubuntu 26.04. `journalctl -b -p 3 --no-pager` shows `local-fs.target: Found ordering cycle: tmp.mount/start after swap.target/start after friendbox-zram.service/start …` and GNOME fails with `Wrong ownership for directory "/tmp/.X11-unix"`.
 - Switch to a text console (Ctrl+Alt+F3) or SSH in, then fix the unit and clear the stale directory:
   ```bash

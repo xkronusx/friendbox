@@ -1,0 +1,45 @@
+name: Release
+
+# Publishes a GitHub Release when a push to main contains a new FRIENDBOX_VERSION.
+# The notes are the matching "## [X.Y.Z]" section of CHANGELOG.md.
+# To ship a version: bump FRIENDBOX_VERSION in setup.sh, add the CHANGELOG section, push.
+on:
+  push:
+    branches: [main]
+    paths: [setup.sh, CHANGELOG.md]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Publish release if this version has none yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          v=$(grep -m1 '^FRIENDBOX_VERSION=' setup.sh | cut -d'"' -f2)
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Could not read FRIENDBOX_VERSION from setup.sh"; exit 1; }
+
+          if gh release view "v$v" >/dev/null 2>&1; then
+            echo "Release v$v already exists — nothing to do."
+            exit 0
+          fi
+
+          awk -v h="## [$v]" '
+            $0==h {f=1; next}
+            f && /^## \[/ {exit}
+            f {print}' CHANGELOG.md | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' | sed '${/^---$/d}' > notes.md
+          if [[ ! -s notes.md ]]; then
+            echo "::error::setup.sh is version $v but CHANGELOG.md has no '## [$v]' section. Add it and push again."
+            exit 1
+          fi
+          echo "" >> notes.md
+          echo "Full history: [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)" >> notes.md
+
+          gh release create "v$v" --title "Friendbox $v" --notes-file notes.md --target "${{ github.sha }}" --latest

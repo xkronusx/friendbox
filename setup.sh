@@ -31,7 +31,7 @@ INSTALL_FLAG="${INSTALL_DIR}/.installed"
 MEDIA_ROOT="/mnt/media"
 
 # ── Version ───────────────────────────────────────────────────────────────────
-FRIENDBOX_VERSION="3.8.3"
+FRIENDBOX_VERSION="3.8.4"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 info()    { echo -e "${CYAN}[INFO]${RESET}  $*"; }
@@ -5105,6 +5105,20 @@ check_port_conflicts() {
   fi
 }
 
+# Bridge MTU for a NEW medianet network: 1420 only when a VPN client is selected (the tunnel's
+# encapsulation overhead is what the lower MTU is for), 1500 otherwise. Written to .env once and
+# never overwritten. Installs that already have the network never reach this (the compose default,
+# 1420, matches the network they already have, so nothing is recreated).
+_mtu_ensure() {
+  [[ -f "$ENV_FILE" ]] || return 0
+  grep -q '^MEDIANET_MTU=' "$ENV_FILE" 2>/dev/null && return 0
+  load_selected
+  local mtu=1500
+  if [[ -n "${SELECTED[qbittorrentvpn]+_}" || -n "${SELECTED[delugevpn]+_}" ]]; then mtu=1420; fi
+  _env_put MEDIANET_MTU "$mtu"
+  info "Network MTU set to ${mtu} (MEDIANET_MTU in .env)."
+}
+
 ensure_network() {
   if ! docker info &>/dev/null; then
     die "Docker daemon is not running. Start it with: sudo systemctl start docker"
@@ -5118,6 +5132,7 @@ ensure_network() {
 
   if [[ -z "$stale_nets" ]]; then
     success "No existing medianet network — will be created on first start."
+    _mtu_ensure
     return 0
   fi
 
@@ -8642,8 +8657,9 @@ _migrate_v3() {
 # ── One-time notice when upgrading to the single-mount /data/media layout ────
 # Sonarr/Radarr/Lidarr now see the library and downloads through ONE bind mount
 # (${MEDIA_ROOT} -> /data/media) so hardlinks and instant moves work; separate bind mounts
-# are different devices to the kernel and force a copy. Download clients and Jellyfin keep a
-# downloads-only mount, now at /data/media/downloads (was /data/downloads).
+# are different devices to the kernel and force a copy. Download clients keep a
+# downloads-only mount, now at /data/media/downloads (was /data/downloads). (Jellyfin used to
+# mount it too but never needed it; that mount was dropped in 3.8.4.)
 # Fires only when a container still has the OLD mount (i.e. an existing install that has not
 # been redeployed yet), so fresh installs never see it.
 _migrate_media_paths() {

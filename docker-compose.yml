@@ -8,7 +8,10 @@ networks:
     name: medianet
     driver: bridge
     driver_opts:
-      com.docker.network.driver.mtu: "1420"
+      # 1420 suits VPN tunnels. Friendbox writes MEDIANET_MTU to .env at install: 1420 when a VPN
+      # client is selected, 1500 otherwise. Unset (installs from before 3.8.4) keeps 1420, which is
+      # what the existing network already uses. Changing it needs the network recreated (README).
+      com.docker.network.driver.mtu: "${MEDIANET_MTU:-1420}"
 
 services:
 
@@ -182,8 +185,9 @@ services:
     profiles: [jellyfin]
     restart: unless-stopped
     # Memory cap so one runaway transcode cannot starve Traefik/databases (OOM kills this container
-    # first). Raise it in .env: JELLYFIN_MEM_LIMIT=<size>, e.g. JELLYFIN_MEM_LIMIT=12g.
-    mem_limit: ${JELLYFIN_MEM_LIMIT:-6g}
+    # first). 10g leaves room for the 4g transcode tmpfs below, which is charged to this container's
+    # memory when it fills. Change it in .env: JELLYFIN_MEM_LIMIT=<size>, e.g. JELLYFIN_MEM_LIMIT=12g.
+    mem_limit: ${JELLYFIN_MEM_LIMIT:-10g}
     # Resource priority (cgroup v2): favoured under CPU/memory contention
     cpu_shares: 2048
     mem_reservation: 1g
@@ -211,7 +215,6 @@ services:
       - ${CONFIG_ROOT}/jellyfin-cache:/cache
       - ${MEDIA_ROOT}/tv:/data/media/tv
       - ${MEDIA_ROOT}/movies:/data/media/movies
-      - ${MEDIA_ROOT}/downloads:/data/media/downloads
     # /cache/transcodes is ephemeral — tmpfs keeps transcode off disk without
     # losing the persistent thumbnail/metadata cache in /cache itself.
     tmpfs:
@@ -404,6 +407,14 @@ services:
       - ${MEDIA_ROOT}/tv:/data/media/tv
     ports:
       - "6767:6767"
+    # Healthy = the web port answers (any HTTP status). Deliberately not /ping or /health:
+    # those 404 or 401 when a URL base or auth is configured, and would flag a working app.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost:6767/ || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 90s
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=medianet"
@@ -442,6 +453,14 @@ services:
       - ${MEDIA_ROOT}:/data/media
     ports:
       - "8686:8686"
+    # Healthy = the web port answers (any HTTP status). Deliberately not /ping or /health:
+    # those 404 or 401 when a URL base or auth is configured, and would flag a working app.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost:8686/ || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 90s
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=medianet"
@@ -475,6 +494,14 @@ services:
       - ${CONFIG_ROOT}/ombi:/config
     ports:
       - "3579:3579"
+    # Healthy = the web port answers (any HTTP status). Deliberately not /ping or /health:
+    # those 404 or 401 when a URL base or auth is configured, and would flag a working app.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost:3579/ || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 90s
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=medianet"
@@ -553,6 +580,14 @@ services:
       - ${MEDIA_ROOT}/downloads:/data/media/downloads
     ports:
       - "6789:6789"
+    # Healthy = the web port answers (any HTTP status). Deliberately not /ping or /health:
+    # those 404 or 401 when a URL base or auth is configured, and would flag a working app.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost:6789/ || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=medianet"
@@ -669,6 +704,14 @@ services:
       - /etc/localtime:/etc/localtime:ro
     ports:
       - "8181:8080"
+    # Healthy = the web port answers (any HTTP status). Deliberately not /ping or /health:
+    # those 404 or 401 when a URL base or auth is configured, and would flag a working app.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost:8080/ || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 180s
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=medianet"
@@ -730,6 +773,14 @@ services:
     ports:
       - "8112:8112"
       - "58846:58846"
+    # Healthy = the web port answers (any HTTP status). Deliberately not /ping or /health:
+    # those 404 or 401 when a URL base or auth is configured, and would flag a working app.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost:8112/ || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 180s
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=medianet"
@@ -771,6 +822,14 @@ services:
       - "69:69/udp"
       - "3000:3000"
       - "8083:8083"
+    # Healthy = the web port answers (any HTTP status). Deliberately not /ping or /health:
+    # those 404 or 401 when a URL base or auth is configured, and would flag a working app.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost:3000/ || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=medianet"
@@ -900,6 +959,14 @@ services:
     volumes:
       - ${CONFIG_ROOT}/homeassistant:/config
       - /run/dbus:/run/dbus:ro
+    # Healthy = the web port answers (any HTTP status). Deliberately not /ping or /health:
+    # those 404 or 401 when a URL base or auth is configured, and would flag a working app.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost:8123/ || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 180s
 
   # ── FileZilla — FTP/SFTP client with web UI ──────────────────────────────────
   filezilla:
@@ -926,6 +993,14 @@ services:
     ports:
       - "3300:3000"
       - "3301:3001"
+    # Healthy = the web port answers (any HTTP status). Deliberately not /ping or /health:
+    # those 404 or 401 when a URL base or auth is configured, and would flag a working app.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost:3000/ || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=medianet"
@@ -965,6 +1040,14 @@ services:
     ports:
       - "8091:80"
       - "8092:443"
+    # Healthy = the web port answers (any HTTP status). Deliberately not /ping or /health:
+    # those 404 or 401 when a URL base or auth is configured, and would flag a working app.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost/ || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 60s
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=medianet"
@@ -1068,6 +1151,14 @@ services:
       - "3478:3478/udp"
       - "10001:10001/udp"
       - "6790:6789"
+    # Healthy = the web port answers (any HTTP status). Deliberately not /ping or /health:
+    # those 404 or 401 when a URL base or auth is configured, and would flag a working app.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sk -o /dev/null --max-time 5 https://localhost:8443/ || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 300s
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=medianet"

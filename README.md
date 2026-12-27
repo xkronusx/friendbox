@@ -1,6 +1,6 @@
 # 📦 Friendbox
 
-A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.8.3**
+A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.8.4**
 
 **Includes:** Traefik · Portainer · Plex · Jellyfin · Sonarr · Radarr · Prowlarr · Bazarr · Lidarr · qBittorrent · qBittorrentVPN · DelugeVPN · NZBGet · Seerr · Ombi · Home Assistant · Heimdall · FileZilla · Doplarr · UniFi Network · Actual Budget · WireGuard Easy · Fail2ban · TeamSpeak 6 · Mumble · AMP (game servers) · NetbootXYZ
 
@@ -17,6 +17,21 @@ A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS an
 | **Domain** | A registered domain or free DuckDNS subdomain (e.g. `myhome.duckdns.org`) |
 
 > Friendbox 3.x **refuses to run** on anything older than Ubuntu 26.04 (including 24.04 LTS) and on non-Ubuntu systems. There is no override. It is built for Linux 7.0+, cgroup v2, Docker 29 and amd64: Full Install **warns** (it does not stop) if the kernel is older than 7.0, cgroup v2 is off, Docker is older than 29 or the architecture is not amd64. On an older Ubuntu, upgrade first with `sudo do-release-upgrade`.
+
+---
+
+## 🆕 What's new in 3.8.4
+
+Configuration clean-up. Nothing here needs action on an existing install, except what is noted in the first row.
+
+| Change | Details |
+|---|---|
+| **Jellyfin memory limit raised from 6 GB to 10 GB** | Jellyfin keeps a 4 GB RAM-backed transcode folder, and files in a tmpfs are charged to the container's memory when they fill. With a 6 GB cap a full transcode scratch left the app about 2 GB and risked an out-of-memory kill. 10 GB leaves room for both. Existing installs pick it up at the next redeploy of Jellyfin; to keep a different value set `JELLYFIN_MEM_LIMIT` in `.env`. Plex has no limit and is unchanged. |
+| **Bridge MTU only drops to 1420 when a VPN client is used** | The `medianet` network was always created with MTU 1420, which exists to avoid fragmentation through a VPN tunnel, so hosts with no VPN were sending smaller packets than needed between containers. A **new** install now writes `MEDIANET_MTU` to `.env`: 1420 if qBittorrent VPN or Deluge VPN is selected, otherwise 1500. **Existing installs are unchanged** (an unset value still means 1420, which is what their network already has, so nothing is recreated). To move an existing install to 1500: set `MEDIANET_MTU=1500` in `.env`, then run `cd /opt/friendbox && sudo docker compose $(sed 's/^/--profile /' .selected_containers \| tr '\n' ' ') down` followed by menu 12 → 1. This stops and recreates every container (settings and data are kept); do it when nothing is streaming. If you add a VPN client later to a 1500 network and downloads stall or web UIs hang over the VPN, set `MEDIANET_MTU=1420` the same way. |
+| **Healthchecks on more containers** | Added to Lidarr, Bazarr, Ombi, NZBGet, Heimdall, FileZilla, netboot.xyz, Home Assistant, UniFi, qBittorrent VPN and Deluge VPN (19 of 28 services now have one, so `redeploy.sh --health` shows real health for them). Same rule as before: healthy means the web port answers with any HTTP status. The VPN clients, Home Assistant and UniFi get a long start period (3 to 5 minutes). Not added: Portainer, Mumble, TeamSpeak, AMP, Doplarr, Actual Budget, WireGuard Easy and Fail2ban, because their images either have no `curl`/`wget` or have no web port to test. Plex is left alone. |
+| **Jellyfin no longer mounts the downloads folder** | Jellyfin only reads `tv` and `movies`; the `downloads` mount at `/data/media/downloads` was never used. If you added that folder as a Jellyfin library on purpose, add the mount back in `docker-compose.override.yml` (see *Customising the stack*). |
+
+> **Testing status:** `docker compose config` was run for every profile, and the rendered result checked for the Jellyfin limit and mounts, the MTU default (1420) and override (1500), and the new healthcheck commands. The MTU choice (VPN selected, not selected, never overwritten, no `.env`) was tested in a sandbox. Not tested on live containers: that the new healthchecks report healthy (they assume `curl` exists in those images, which holds for the LinuxServer and Binhex images used here), and the network recreation procedure for existing installs.
 
 ---
 
@@ -65,7 +80,7 @@ Hardening and safety release. No container paths change. **Read the first row if
 | Change | Details |
 |---|---|
 | **Traefik dashboard on port 8080 is now local-only** | The plain-HTTP dashboard/API on `:8080` has no login and was open to your whole LAN, listing every route and hostname. It is now published on `127.0.0.1` only (`http://localhost:8080/dashboard/` on the server itself). From other machines use the HTTPS dashboard (`https://traefik.yourdomain.com`, Basic Auth). To restore LAN access, add `TRAEFIK_DASHBOARD_BIND=0.0.0.0` to `/opt/friendbox/.env` and redeploy Traefik (option 12). Other containers reach the API over the Docker network, so nothing else changes. |
-| **Memory limits on the heaviest containers** | qBittorrent, qBittorrent VPN and Deluge VPN: 4 GB; Jellyfin: 6 GB; UniFi: 3 GB; AMP: 8 GB. A runaway container is now killed on its own instead of pushing the host into out-of-memory and taking Traefik or a database with it. Change a limit in `.env`: `DOWNLOADER_MEM_LIMIT`, `JELLYFIN_MEM_LIMIT`, `UNIFI_MEM_LIMIT`, `AMP_MEM_LIMIT` (for example `AMP_MEM_LIMIT=14g`), then redeploy that container. AMP hosts game servers, so raise its limit if your servers need more. |
+| **Memory limits on the heaviest containers** | qBittorrent, qBittorrent VPN and Deluge VPN: 4 GB; Jellyfin: 6 GB (10 GB since 3.8.4); UniFi: 3 GB; AMP: 8 GB. A runaway container is now killed on its own instead of pushing the host into out-of-memory and taking Traefik or a database with it. Change a limit in `.env`: `DOWNLOADER_MEM_LIMIT`, `JELLYFIN_MEM_LIMIT`, `UNIFI_MEM_LIMIT`, `AMP_MEM_LIMIT` (for example `AMP_MEM_LIMIT=14g`), then redeploy that container. AMP hosts game servers, so raise its limit if your servers need more. |
 | **Reduced privileges for three containers** | Actual Budget drops all Linux capabilities. Heimdall and netboot.xyz drop all but the six LinuxServer images use to start and switch to your PUID/PGID. If one fails to start after an update, delete its `cap_drop`/`cap_add` lines (or neutralise them in `docker-compose.override.yml`). |
 | **Backups are verified and can be copied elsewhere** | After writing the archive, Friendbox reads it back (decompress and list) and treats an unreadable file as a failed backup, so the pruning of old backups never follows a bad one. Backup menu option 4 sets an optional second destination (another disk or a mounted share, stored as `BACKUP_COPY_DIR` in `.env`). Each backup is copied there, checked byte-for-byte, and the newest 10 are kept. The folder must already exist (it is never created, so an unmounted share cannot quietly fill the OS disk). A failed copy is a warning, never a failed backup. |
 | **Roll back the last update (menu 20)** | Before an update replaces `setup.sh` or `docker-compose.yml`, the old files are saved in `/opt/friendbox/.prev` (root only). Option 20 restores them, checking that they are intact first, turns auto-update off (`AUTO_UPDATE=0`) so the next launch does not undo it, and relaunches. Running it again swaps forward to the newer version. Containers are not touched; use Redeploy (option 12) to apply a restored compose file. Only the last update is kept, and a sync that finds nothing new does not overwrite the saved copy. Rolling back to a version older than 3.7.0 cannot switch auto-update off (that switch did not exist); start it with `sudo friendbox --skip-update`. |
@@ -171,7 +186,7 @@ Performance release. **One change affects existing installs:** the downloads pat
 | **Passthrough + page cache** | When FUSE passthrough is active, `dropcacheonclose` is set to `false` (it discarded useful cache on every close; repeat reads were about 2.3x slower in testing). |
 | **HTTP/3 buffer** | When Traefik is selected, the UDP receive-buffer cap is raised to 7.5 MB automatically (`/etc/sysctl.d/98-friendbox-quic.conf`) instead of depending on option 19. Only the receive side is raised. |
 | **Docker `userland-proxy: false`** | Added by option 19 unless you already set a value. The kernel forwards published ports directly instead of one `docker-proxy` process per port. It needs a Docker restart (the menu asks first; that restarts all containers). Revert removes it only if Friendbox set it. |
-| **Hardlinks and instant moves** | Sonarr, Radarr and Lidarr now see `${MEDIA_ROOT}` through **one** mount at `/data/media`. Before, `downloads` and the library were separate bind mounts, which the kernel treats as different devices, so every import was a full copy (and a torrent still seeding kept a second copy on disk). Download clients and Jellyfin get a downloads-only mount at `/data/media/downloads` (**was `/data/downloads`**). Plex and Bazarr are unchanged. See *Upgrading the media paths* below. |
+| **Hardlinks and instant moves** | Sonarr, Radarr and Lidarr now see `${MEDIA_ROOT}` through **one** mount at `/data/media`. Before, `downloads` and the library were separate bind mounts, which the kernel treats as different devices, so every import was a full copy (and a torrent still seeding kept a second copy on disk). Download clients get a downloads-only mount at `/data/media/downloads` (**was `/data/downloads`**; Jellyfin also had one until 3.8.4 but never used it). Plex and Bazarr are unchanged. See *Upgrading the media paths* below. |
 | **Offline launches** | If GitHub is unreachable, the update check backs off for about 10 minutes instead of waiting up to 10 seconds on every launch. |
 | **Ownership fixes** | Single-drive provisioning only changes mismatched ownership instead of `chown -R` over the whole library. |
 
@@ -945,7 +960,7 @@ sudo /opt/friendbox/scripts/redeploy.sh --health      # health check + CPU/memor
 - After saving, redeploy the VPN container: option 12 → option 2 → select your VPN container
 
 **VPN download speeds lower than expected**
-- The `medianet` bridge uses MTU 1420 (below the Ethernet default of 1500). This prevents packet fragmentation through the VPN tunnel, which adds overhead when container MTU exceeds tunnel MTU. If you ever recreate the `medianet` network manually, the MTU setting will be lost unless the network is recreated via `docker compose down && docker compose up -d`.
+- On installs with a VPN client selected (and on installs from before 3.8.4), the `medianet` bridge uses MTU 1420 (below the Ethernet default of 1500); new installs without a VPN client use 1500 (`MEDIANET_MTU` in `.env`). This prevents packet fragmentation through the VPN tunnel, which adds overhead when container MTU exceeds tunnel MTU. If you ever recreate the `medianet` network manually, the MTU setting will be lost unless the network is recreated via `docker compose down && docker compose up -d`.
 - If you suspect MTU is not applied, verify in Portainer: Networks → medianet → Options → `com.docker.network.driver.mtu` should show `1420`.
 
 **Home Assistant not accessible via Traefik subdomain**

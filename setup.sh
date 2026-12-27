@@ -31,7 +31,7 @@ INSTALL_FLAG="${INSTALL_DIR}/.installed"
 MEDIA_ROOT="/mnt/media"
 
 # ── Version ───────────────────────────────────────────────────────────────────
-FRIENDBOX_VERSION="3.8.2"
+FRIENDBOX_VERSION="3.8.3"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 info()    { echo -e "${CYAN}[INFO]${RESET}  $*"; }
@@ -7804,7 +7804,7 @@ _QUIC_SYSCTL="/etc/sysctl.d/98-friendbox-quic.conf"
 _ZRAM_BIN="/usr/local/sbin/friendbox-zram"
 _ZRAM_UNIT="/etc/systemd/system/friendbox-zram.service"
 _ZRAM_SYSCTL="/etc/sysctl.d/98-friendbox-zram.conf"
-_ZRAM_VERSION=1        # bump when the installed script/unit content changes
+_ZRAM_VERSION=2        # bump when the installed script/unit content changes
 
 # Traefik serves HTTP/3 (UDP 443). quic-go wants a ~7 MiB UDP receive buffer; Linux caps it
 # at 208 KiB by default, which throttles high-bandwidth QUIC transfers (and logs "failed to
@@ -7914,7 +7914,7 @@ _zram_write_files() {
   cat > "$_ZRAM_BIN" << 'ZRAMBINEOF'
 #!/usr/bin/env bash
 # friendbox-zram — compressed-RAM swap (zram). Managed by Friendbox; do not edit.
-# friendbox-zram-version: 1
+# friendbox-zram-version: 2
 set -u
 ENV_FILE="/opt/friendbox/.env"
 _cfg() { [[ -r "$ENV_FILE" ]] && grep -m1 "^$1=" "$ENV_FILE" | cut -d= -f2- | tr -d '"' || true; }
@@ -7955,7 +7955,13 @@ ZRAMBINEOF
 [Unit]
 Description=Friendbox zram swap (compressed RAM)
 DefaultDependencies=no
-After=systemd-modules-load.service local-fs.target
+# Do NOT order this unit After=local-fs.target: tmp.mount is ordered After=swap.target and
+# local-fs.target waits for tmp.mount, so that closes a loop (tmp.mount -> swap.target ->
+# this unit -> local-fs.target -> tmp.mount) and systemd breaks it by dropping a start job,
+# which can leave /tmp unmounted and break the desktop login. The script only needs the root
+# filesystem (/usr/local/sbin, /opt/friendbox/.env), which RequiresMountsFor= covers.
+After=systemd-modules-load.service systemd-remount-fs.service
+RequiresMountsFor=/usr/local/sbin /opt/friendbox
 Before=swap.target shutdown.target
 Conflicts=shutdown.target
 

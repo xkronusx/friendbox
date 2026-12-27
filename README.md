@@ -1,6 +1,6 @@
 # 📦 Friendbox
 
-A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.8.2**
+A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.8.3**
 
 **Includes:** Traefik · Portainer · Plex · Jellyfin · Sonarr · Radarr · Prowlarr · Bazarr · Lidarr · qBittorrent · qBittorrentVPN · DelugeVPN · NZBGet · Seerr · Ombi · Home Assistant · Heimdall · FileZilla · Doplarr · UniFi Network · Actual Budget · WireGuard Easy · Fail2ban · TeamSpeak 6 · Mumble · AMP (game servers) · NetbootXYZ
 
@@ -17,6 +17,16 @@ A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS an
 | **Domain** | A registered domain or free DuckDNS subdomain (e.g. `myhome.duckdns.org`) |
 
 > Friendbox 3.x **refuses to run** on anything older than Ubuntu 26.04 (including 24.04 LTS) and on non-Ubuntu systems. There is no override. It is built for Linux 7.0+, cgroup v2, Docker 29 and amd64: Full Install **warns** (it does not stop) if the kernel is older than 7.0, cgroup v2 is off, Docker is older than 29 or the architecture is not amd64. On an older Ubuntu, upgrade first with `sudo do-release-upgrade`.
+
+---
+
+## 🆕 What's new in 3.8.3
+
+**Fix: boot-order loop from the zram service (all versions since zram was added).** On Ubuntu 26.04, where `/tmp` is a tmpfs, the `friendbox-zram.service` unit was ordered *after* `local-fs.target` and *before* `swap.target`. `tmp.mount` is ordered after `swap.target`, and `local-fs.target` waits for `tmp.mount`, so the three formed a loop. systemd breaks such a loop by dropping a start job; the boot log then shows `Found ordering cycle: tmp.mount/start after swap.target/start after friendbox-zram.service/start after local-fs.target/start - after tmp.mount`. On a machine with a desktop this was reported to leave `/tmp` unmounted at the wrong time, and the GNOME login failed with `Wrong ownership for directory "/tmp/.X11-unix"`. Servers without a desktop would only see the log line and, possibly, no zram swap.
+
+The unit no longer waits for `local-fs.target` (it uses `RequiresMountsFor=` for the two paths it needs). The loop was reproduced with `systemd-analyze verify` on a model of the `tmp.mount` ordering, and the fixed unit passes. The unit is rewritten and reloaded automatically the next time you launch `sudo friendbox` (the zram helper's version marker is now 2). Hosts affected already can fix themselves without waiting: see *Troubleshooting → Black screen or login loop after install*.
+
+> **Testing status:** ordering checked with `systemd-analyze verify` (old unit: cycle, zram job deleted; new unit: no cycle). Not tested on a booted Ubuntu 26.04 machine.
 
 ---
 
@@ -949,6 +959,18 @@ sudo /opt/friendbox/scripts/redeploy.sh --health      # health check + CPU/memor
 - Confirm the host entered during setup (or `WGEASY_INIT_HOST` if using unattended init) matches your public-facing hostname — WireGuard Easy uses this as the endpoint address in generated client configs.
 - Ensure UDP port 51820 is forwarded on your router to the Friendbox server.
 - Regenerate client configs after changing any settings.
+
+**Black screen or login loop on a desktop install (log shows `Found ordering cycle … friendbox-zram.service`)**
+- Affects Friendbox 3.8.2 and earlier on Ubuntu 26.04. `journalctl -b -p 3 --no-pager` shows `local-fs.target: Found ordering cycle: tmp.mount/start after swap.target/start after friendbox-zram.service/start …` and GNOME fails with `Wrong ownership for directory "/tmp/.X11-unix"`.
+- Switch to a text console (Ctrl+Alt+F3) or SSH in, then fix the unit and clear the stale directory:
+  ```bash
+  sudo sed -i 's/^After=systemd-modules-load.service local-fs.target$/After=systemd-modules-load.service systemd-remount-fs.service/' /etc/systemd/system/friendbox-zram.service
+  sudo systemctl daemon-reload
+  sudo rm -rf /tmp/.X11-unix
+  sudo reboot
+  ```
+- Or run `sudo friendbox` once (it updates to 3.8.3 and rewrites the unit), then `sudo rm -rf /tmp/.X11-unix` and reboot. If you would rather not use zram at all: menu 19 → option 5 turns it off.
+- `KHO: Failed to reserve lowmem scratch buffer` in the same log is a separate kernel (kexec handover) message and is harmless here.
 
 **Fail2ban not banning IPs**
 - Fail2ban reads logs from `/var/log` on the host (mounted read-only). Confirm your services are writing logs there.

@@ -2,6 +2,22 @@
 
 All notable changes to Friendbox, newest first. The same notes are published on the [Releases page](https://github.com/xkronusx/friendbox/releases). Current status and configuration live in the [README](README.md).
 
+## [3.10.0]
+
+Performance diagnostics and two opt-in tunings. Nothing changes on an existing install until you use it.
+
+| Change | Details |
+|---|---|
+| **Config-disk check** | Sonarr, Radarr, Prowlarr, Bazarr, Lidarr and Jellyfin keep SQLite databases in `CONFIG_ROOT`; on a spinning disk scans and the web UIs are much slower. Full Install and `--status` now warn when the config folder is on a disk that reports as spinning (following partitions, LVM and RAID to the physical disk). Virtual machines often report SSDs as spinning, so the warning says so. Read-only. |
+| **CPU performance mode** (tuning menu 7) | Opt-in. On desktops with `power-profiles-daemon` it sets the *performance* profile; on servers it sets the *performance* cpufreq governor through a small unit, `friendbox-cpu.service`, that uses default dependencies only, so it cannot take part in an ordering cycle (checked with `systemd-analyze verify`). The previous profile or governor is saved and restored when you switch it off or run Full Reset. Hosts with no CPU frequency control (most VMs) are told there is nothing to do. |
+| **Spinning-disk tuning** (tuning menu 8) | Opt-in. Raises `read_ahead_kb` (default 2048, `HDD_READAHEAD_KB`) and selects the `mq-deadline` scheduler on the spinning disks behind the MergerFS pool (or `MEDIA_ROOT` on a single drive). Written as a udev rule keyed on the disk serial, so it survives reboots and device renaming. The old values are saved and restored on revert. SSDs and NVMe are never touched. |
+| **Performance section in `--status`** | Config disk type, CPU mode, HDD tuning state, CPU / memory / I/O pressure over the last minute (kernel PSI, highlighted at 10% or more), memory and swap, load average, free space on the config and media folders, and the three busiest containers. |
+| **README: best practices** | A new section on storage, host, network and operations, plus a configuration reference entry for `HDD_READAHEAD_KB`. |
+
+> **Testing status:** the disk detection, CPU toggle (governor and power-profiles paths, including no-cpufreq hosts), spinning-disk apply / revert (including keeping the original values on a second apply and rejecting a bad read-ahead) and the pressure parsing were tested against stubbed `/sys`, `lsblk`, `findmnt`, `udevadm` and `systemctl`. The new unit was verified with `systemd-analyze`. Nothing was run on real spinning disks or a real governor, and the performance gains are expected, not measured.
+
+---
+
 ## [3.9.0]
 
 Desktop hosts and a way to check the machine. Nothing here changes an existing install until you use it.

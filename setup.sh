@@ -31,7 +31,7 @@ INSTALL_FLAG="${INSTALL_DIR}/.installed"
 MEDIA_ROOT="/mnt/media"
 
 # ── Version ───────────────────────────────────────────────────────────────────
-FRIENDBOX_VERSION="3.9.0"
+FRIENDBOX_VERSION="3.10.0"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 info()    { echo -e "${CYAN}[INFO]${RESET}  $*"; }
@@ -7205,6 +7205,7 @@ full_install() {
     fi
   fi
 
+  _config_disk_note
   _desktop_sleep_prompt
   echo ""
   info "Boot self-check:"
@@ -7594,6 +7595,8 @@ full_reset() {
   done
   rm -rf "${INSTALL_DIR}/.prev" "${INSTALL_DIR}"/.rollback.* "${INSTALL_DIR}/.log_opts_set" "${INSTALL_DIR}/.zswap_notice" "${INSTALL_DIR}/.sleep_prompted" 2>/dev/null || true
   _sleep_guard_disable >/dev/null 2>&1 || true
+  _cpu_perf_disable >/dev/null 2>&1 || true
+  _hdd_tune_revert >/dev/null 2>&1 || true
 
   # Remove system tuning files if they exist
   local _tune_conf="/etc/sysctl.d/99-friendbox.conf"
@@ -8527,7 +8530,9 @@ setup_system_tuning() {
     else
       echo -e "  ${DIM}6) Desktop sleep: not a desktop host${RESET}"
     fi
-    echo "  7) Back"
+    echo "  7) CPU performance mode: $(_cpu_perf_active && echo 'ON — choose to restore' || echo "off (now: $(_cpu_mode_current)) — choose to enable")"
+    echo "  8) Spinning-disk tuning: $(_hdd_tune_active && echo 'ON — choose to remove' || echo 'off') (larger read-ahead on HDDs in the pool)"
+    echo "  9) Back"
     echo ""
     read -rp "  Choice: " choice
     case "$choice" in
@@ -8537,7 +8542,9 @@ setup_system_tuning() {
       4) _tuning_docker_prune          || true; pause ;;
       5) _zram_toggle                  || true; pause ;;
       6) if _is_desktop; then _sleep_guard_toggle || true; else warn "This host does not boot to a graphical login."; fi; pause ;;
-      7) return ;;
+      7) _cpu_perf_toggle              || true; pause ;;
+      8) _hdd_tune_toggle              || true; pause ;;
+      9) return ;;
       *) warn "Invalid choice."; sleep 1 ;;
     esac
   done
@@ -8617,6 +8624,235 @@ _desktop_sleep_prompt() {
   local yn
   read -rp "  Disable automatic suspend/hibernate on this machine? [y/N] " yn
   if [[ "${yn:-n}" =~ ^[Yy]$ ]]; then _sleep_guard_enable || true; fi
+}
+
+# ── Disk, CPU and pressure helpers (3.10.0) ─────────────────────────────────
+
+# Physical disks behind a path: prints "<disk> <rotational 0|1>" per disk. Follows partitions, LVM
+# and RAID down to the real devices. Nothing is printed for tmpfs, network or FUSE mounts.
+_base_disks_of() {
+  local src
+  src=$(findmnt -no SOURCE -T "$1" 2>/dev/null | head -1 | sed 's/\[.*\]$//')
+  [[ -b "$src" ]] || return 1
+  lsblk -snrbo NAME,TYPE,ROTA "$src" 2>/dev/null | awk '$2=="disk"{print $1, $3}'
+}
+
+# Where the *arr / Jellyfin databases live. SQLite on a spinning disk makes scans and the UI slow.
+# Returns 0 = SSD or unknown disk type, 1 = reports as spinning, 2 = could not tell.
+_config_disk_check() {
+  local p; p=$(_envget CONFIG_ROOT); p="${p:-${CONFIG_ROOT:-/opt/friendbox/config}}"
+  while [[ ! -e "$p" && "$p" != "/" ]]; do p=$(dirname "$p"); done
+  local out; out=$(_base_disks_of "$p") || return 2
+  [[ -n "$out" ]] || return 2
+  if awk '$2==1{f=1} END{exit !f}' <<<"$out"; then _CFG_DISK=$(awk '$2==1{print $1; exit}' <<<"$out"); return 1; fi
+  _CFG_DISK=$(awk 'NR==1{print $1}' <<<"$out"); return 0
+}
+
+_config_disk_note() {
+  _config_disk_check; local rc=$?
+  if [[ $rc -eq 1 ]]; then
+    echo ""
+    warn "The config folder sits on a disk that reports as spinning (${_CFG_DISK})."
+    warn "Sonarr, Radarr, Prowlarr and Jellyfin keep databases there; on an HDD scans and the web UI are noticeably slower."
+    warn "Best: put CONFIG_ROOT on an SSD (menu 3). Virtual machines often report SSDs as spinning — ignore this if that is you."
+  fi
+}
+
+# ── CPU performance mode ──
+_CPU_UNIT="/etc/systemd/system/friendbox-cpu.service"
+_CPU_MARK="${INSTALL_DIR}/.cpu_perf_set"
+_CPU_GOV_GLOB="/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor"
+
+# ppd = power-profiles-daemon (Ubuntu Desktop), governor = plain cpufreq, none = not adjustable (most VMs)
+_cpu_mode_kind() {
+  if command -v powerprofilesctl >/dev/null 2>&1 && powerprofilesctl list 2>/dev/null | grep -q 'performance:'; then echo ppd
+  elif compgen -G "$_CPU_GOV_GLOB" >/dev/null; then echo governor
+  else echo none; fi
+}
+_cpu_mode_current() {
+  case "$(_cpu_mode_kind)" in
+    ppd) powerprofilesctl get 2>/dev/null ;;
+    governor) cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null ;;
+    *) echo "n/a" ;;
+  esac
+}
+_cpu_perf_active() { [[ -f "$_CPU_MARK" ]] && [[ "$(_cpu_mode_current)" == "performance" ]]; }
+
+_cpu_perf_enable() {
+  local kind prev; kind=$(_cpu_mode_kind)
+  case "$kind" in
+    none) warn "This host has no adjustable CPU frequency control (typical for a VM) — nothing to do."; return 1 ;;
+    ppd)
+      prev=$(_cpu_mode_current)
+      [[ -f "$_CPU_MARK" ]] || { mkdir -p "$INSTALL_DIR"; printf 'kind=ppd\nprev=%s\n' "$prev" > "$_CPU_MARK"; }
+      powerprofilesctl set performance >/dev/null 2>&1 || { rm -f "$_CPU_MARK"; warn "powerprofilesctl refused 'performance' (the hardware may not allow it)."; return 1; }
+      ;;
+    governor)
+      grep -qw performance /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors 2>/dev/null \
+        || { warn "The 'performance' governor is not available with this CPU driver."; return 1; }
+      prev=$(_cpu_mode_current)
+      [[ -f "$_CPU_MARK" ]] || { mkdir -p "$INSTALL_DIR"; printf 'kind=governor\nprev=%s\n' "$prev" > "$_CPU_MARK"; }
+      cat > "$_CPU_UNIT" <<'CPUUNITEOF'
+[Unit]
+Description=Friendbox CPU performance governor
+# Default dependencies only: no explicit ordering against local-fs/swap/tmp targets, so this
+# unit cannot take part in an ordering cycle.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -w "$f" ] && echo performance > "$f"; done; true'
+
+[Install]
+WantedBy=multi-user.target
+CPUUNITEOF
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      systemctl enable --now friendbox-cpu.service >/dev/null 2>&1 || { warn "Could not start friendbox-cpu.service."; return 1; }
+      ;;
+  esac
+  success "CPU performance mode on (was: ${prev:-unknown}). Faster response to transcodes and scans; slightly higher idle power."
+}
+
+_cpu_perf_disable() {
+  [[ -f "$_CPU_MARK" ]] || { info "Friendbox has not changed the CPU mode on this host."; return 0; }
+  local kind prev f
+  kind=$(grep -m1 '^kind=' "$_CPU_MARK" | cut -d= -f2); prev=$(grep -m1 '^prev=' "$_CPU_MARK" | cut -d= -f2)
+  if [[ "$kind" == "ppd" ]]; then
+    [[ -n "$prev" ]] && powerprofilesctl set "$prev" >/dev/null 2>&1 || true
+  else
+    systemctl disable --now friendbox-cpu.service >/dev/null 2>&1 || true
+    rm -f "$_CPU_UNIT"; systemctl daemon-reload >/dev/null 2>&1 || true
+    if [[ -n "$prev" ]]; then
+      for f in $_CPU_GOV_GLOB; do [[ -w "$f" ]] && echo "$prev" > "$f" 2>/dev/null || true; done
+    fi
+  fi
+  rm -f "$_CPU_MARK"
+  success "CPU mode restored to ${prev:-the system default}."
+}
+_cpu_perf_toggle() { require_root || return 1; if _cpu_perf_active; then _cpu_perf_disable; else _cpu_perf_enable; fi; }
+
+# ── Spinning-disk read-ahead and scheduler ──
+_HDD_RULES="/etc/udev/rules.d/60-friendbox-hdd.rules"
+_HDD_PREV="${INSTALL_DIR}/.hdd_prev"
+
+# "disk serial" for each spinning disk behind a pool branch (or MEDIA_ROOT on a single drive)
+_hdd_targets() {
+  local -a paths=() ; local k m
+  _mergerfs_load_modes 2>/dev/null || true
+  for k in "${!DISK_MODES[@]}"; do paths+=("$k"); done
+  if [[ ${#paths[@]} -eq 0 ]]; then m=$(_envget MEDIA_ROOT); [[ -n "$m" ]] && paths+=("$m"); fi
+  local p d r
+  for p in "${paths[@]}"; do
+    while read -r d r; do
+      [[ "$r" == 1 ]] || continue
+      echo "$d $(udevadm info -q property -n "/dev/$d" 2>/dev/null | sed -n 's/^ID_SERIAL=//p' | head -1)"
+    done < <(_base_disks_of "$p")
+  done | sort -u
+}
+
+_hdd_tune_active() { [[ -f "$_HDD_RULES" ]]; }
+
+_hdd_tune_apply() {
+  require_root || return 1
+  local ra; ra=$(_envget HDD_READAHEAD_KB); ra="${ra:-2048}"
+  [[ "$ra" =~ ^[0-9]+$ ]] && (( ra >= 128 && ra <= 16384 )) || { warn "HDD_READAHEAD_KB='${ra}' is not 128-16384; using 2048."; ra=2048; }
+  local targets; targets=$(_hdd_targets)
+  if [[ -z "$targets" ]]; then
+    info "No spinning disks found behind the media pool — nothing to tune."
+    return 0
+  fi
+  local d serial q rules="" n=0
+  while read -r d serial; do
+    [[ -n "$d" ]] || continue
+    q="/sys/block/${d}/queue"
+    [[ -d "$q" ]] || continue
+    if ! grep -q "^${d} " "$_HDD_PREV" 2>/dev/null; then
+      mkdir -p "$INSTALL_DIR"
+      echo "${d} $(cat "$q/read_ahead_kb" 2>/dev/null) $(sed -n 's/.*\[\(.*\)\].*/\1/p' "$q/scheduler" 2>/dev/null)" >> "$_HDD_PREV"
+    fi
+    echo "$ra" > "$q/read_ahead_kb" 2>/dev/null || warn "Could not set read-ahead on ${d}."
+    grep -qw mq-deadline "$q/scheduler" 2>/dev/null && { echo mq-deadline > "$q/scheduler" 2>/dev/null || true; }
+    if [[ -n "$serial" ]]; then
+      rules+="ACTION==\"add|change\", SUBSYSTEM==\"block\", ENV{DEVTYPE}==\"disk\", ENV{ID_SERIAL}==\"${serial}\", ATTR{queue/rotational}==\"1\", ATTR{queue/read_ahead_kb}=\"${ra}\", ATTR{queue/scheduler}=\"mq-deadline\""$'\n'
+    else
+      warn "${d} has no serial number, so the setting cannot be made permanent for it (applies until reboot)."
+    fi
+    n=$((n+1)); info "  ${d}: read-ahead ${ra} KB, scheduler mq-deadline"
+  done <<<"$targets"
+  if [[ -n "$rules" ]]; then
+    printf '# Written by Friendbox: larger read-ahead for spinning pool disks\n%s' "$rules" > "$_HDD_RULES"
+    udevadm control --reload >/dev/null 2>&1 || true
+  fi
+  success "Tuned ${n} spinning disk(s). Revert any time from the same menu entry."
+}
+
+_hdd_tune_revert() {
+  require_root || return 1
+  local d ra sched q
+  if [[ -f "$_HDD_PREV" ]]; then
+    while read -r d ra sched; do
+      q="/sys/block/${d}/queue"; [[ -d "$q" ]] || continue
+      [[ -n "$ra" ]] && echo "$ra" > "$q/read_ahead_kb" 2>/dev/null || true
+      [[ -n "$sched" ]] && echo "$sched" > "$q/scheduler" 2>/dev/null || true
+    done < "$_HDD_PREV"
+  fi
+  rm -f "$_HDD_RULES" "$_HDD_PREV"
+  udevadm control --reload >/dev/null 2>&1 || true
+  success "Spinning-disk tuning removed and the previous values restored."
+}
+_hdd_tune_toggle() { require_root || return 1; if _hdd_tune_active; then _hdd_tune_revert; else _hdd_tune_apply; fi; }
+
+# Average pressure over the last 60 s from /proc/pressure/<res> (kernel PSI): "some" or "full".
+_psi() { sed -n "s/^$2 .*avg60=\([0-9.]*\).*/\1/p" "${_PSI_ROOT:-}/proc/pressure/$1" 2>/dev/null | head -1; }
+_psi_line() {  # label resource kind
+  local v; v=$(_psi "$2" "$3"); [[ -n "$v" ]] || return 0
+  if awk -v v="$v" 'BEGIN{exit !(v>=10)}'; then
+    echo -e "    $1  ${YELLOW}${v}%${RESET}  (stalled over 10% of the last minute)"
+  else
+    echo "    $1  ${v}%"
+  fi
+}
+
+_perf_report() {
+  local v ok="${GREEN}✔${RESET}" no="${YELLOW}○${RESET}"
+  echo -e "  ${BOLD}Performance${RESET}"
+
+  _config_disk_check; case $? in
+    0) echo -e "    Config disk  ${ok} ${_CFG_DISK} (not spinning)" ;;
+    1) echo -e "    Config disk  ${no} ${_CFG_DISK} reports as spinning — databases will be slow (VMs often misreport)" ;;
+    *) echo "    Config disk  could not be determined" ;;
+  esac
+
+  v=$(_cpu_mode_current)
+  if _cpu_perf_active; then echo -e "    CPU mode     ${ok} performance (set by Friendbox)"
+  elif [[ "$(_cpu_mode_kind)" == none ]]; then echo "    CPU mode     not adjustable on this host"
+  else echo -e "    CPU mode     ${no} ${v} (menu 19 → 7 for performance)"; fi
+
+  local nt; nt=$(_hdd_targets 2>/dev/null | grep -c . || true)
+  if _hdd_tune_active; then echo -e "    HDD tuning   ${ok} read-ahead raised on spinning pool disks"
+  elif (( nt > 0 )); then echo -e "    HDD tuning   ${no} ${nt} spinning pool disk(s) not tuned (menu 19 → 8)"
+  else echo "    HDD tuning   no spinning pool disks found"; fi
+
+  _psi_line "CPU pressure   " cpu some
+  _psi_line "Memory pressure" memory some
+  _psi_line "I/O pressure   " io some
+  _psi_line "I/O stall (all)" io full
+  v=$(awk '/^MemAvailable/{a=$2} /^MemTotal/{t=$2} /^SwapTotal/{st=$2} /^SwapFree/{sf=$2} END{printf "%.1f GiB free of %.1f GiB, swap used %.1f GiB", a/1048576, t/1048576, (st-sf)/1048576}' /proc/meminfo 2>/dev/null)
+  [[ -n "$v" ]] && echo "    Memory       ${v}"
+  echo "    Load average $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null) on $(nproc 2>/dev/null || echo '?') CPUs"
+  local p
+  for p in "$(_envget CONFIG_ROOT)" "$(_envget MEDIA_ROOT)"; do
+    [[ -n "$p" && -d "$p" ]] && echo "    Disk use     $p  $(df -h --output=pcent,avail "$p" 2>/dev/null | tail -1 | awk '{print $1" used, "$2" free"}')"
+  done
+  if command -v docker >/dev/null 2>&1; then
+    local top; top=$(timeout 15 docker stats --no-stream --format '{{.CPUPerc}}|{{.Name}}|{{.MemUsage}}' 2>/dev/null \
+      | sed 's/%|/|/' | sort -t'|' -k1 -rn | head -3 || true)
+    if [[ -n "$top" ]]; then
+      echo "    Busiest      (CPU %, container, memory)"
+      while IFS='|' read -r c n m; do printf '                 %5s%%  %-18s %s\n' "$c" "$n" "${m%% /*}"; done <<<"$top"
+    fi
+  fi
+  echo ""
 }
 
 # Boot self-check. Looks for the class of failure behind the 3.8.3 desktop login loop:
@@ -8745,6 +8981,7 @@ status_report() {
   fi
 
   echo ""
+  _perf_report
   echo -e "  ${BOLD}Boot self-check${RESET}"
   _boot_selfcheck
   echo ""

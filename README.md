@@ -1,6 +1,6 @@
 # 📦 Friendbox
 
-A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.9.0**
+A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.10.0**
 
 **Includes:** Traefik · Portainer · Plex · Jellyfin · Sonarr · Radarr · Prowlarr · Bazarr · Lidarr · qBittorrent · qBittorrentVPN · DelugeVPN · NZBGet · Seerr · Ombi · Home Assistant · Heimdall · FileZilla · Doplarr · UniFi Network · Actual Budget · WireGuard Easy · Fail2ban · TeamSpeak 6 · Mumble · AMP (game servers) · NetbootXYZ
 
@@ -26,10 +26,10 @@ A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS an
 
 | | |
 |---|---|
-| **Version** | 3.9.0. What changed in each version is on the [Releases page](https://github.com/xkronusx/friendbox/releases) and in [CHANGELOG.md](CHANGELOG.md). |
+| **Version** | 3.10.0. What changed in each version is on the [Releases page](https://github.com/xkronusx/friendbox/releases) and in [CHANGELOG.md](CHANGELOG.md). |
 | **Supported host** | Ubuntu 26.04 LTS and newer, amd64, server or desktop (GNOME) |
 | **Updates** | Every `sudo friendbox` launch pulls the latest `setup.sh` and `docker-compose.yml` from `main` (at most once an hour). Turn it off with `AUTO_UPDATE=0`; undo the last update with menu 20. |
-| **Health check** | `friendbox --status` (or menu 21) prints a read-only report and runs the boot self-check. |
+| **Health check** | `friendbox --status` (or menu 21) prints a read-only report: system, Docker and container health, performance (config disk type, CPU mode, resource pressure, busiest containers) and the boot self-check. |
 | **Tested on real hardware** | Only partly. The stack is tested in a sandbox (stubbed Docker, `docker compose config` for every profile, `systemd-analyze` on a model of the boot order). Container healthchecks, memory limits, zram, MTU changes and desktop (GNOME) behaviour have not been run end to end on a live 26.04 machine. Report anything odd with the output of `friendbox --status`. |
 
 ---
@@ -415,6 +415,36 @@ All containers share the `medianet` Docker bridge and communicate by container n
 
 ---
 
+## ✅ Best practices for the server
+
+None of this is required. It is what tends to make a Friendbox server fast and dull to run. `friendbox --status` checks several of these for you.
+
+**Storage**
+- **Put `CONFIG_ROOT` on an SSD.** Sonarr, Radarr, Prowlarr, Bazarr, Lidarr and Jellyfin keep SQLite databases there. On a spinning disk, library scans and the web UIs are slow. The default (`/opt/friendbox/config`) is on the OS disk, which is normally an SSD. `--status` and Full Install warn if it is not. Virtual machines often report an SSD as spinning; ignore the warning if that is you.
+- **Keep media, downloads and the library under one `MEDIA_ROOT`.** That single tree is what lets Sonarr, Radarr and Lidarr hardlink instead of copying. On a MergerFS pool, leave the default policies alone.
+- **Use spinning disks for bulk media only.** On pools with HDDs, turn on *System performance tuning → 8* (larger read-ahead).
+- **A pool is not a backup.** Friendbox backs up configuration, not your media files. Keep a second copy of anything you cannot re-download, and install `smartmontools` (outside Friendbox) so a failing disk warns you.
+
+**Host**
+- **Prefer a plain Ubuntu Server install.** A desktop works, but it suspends itself when idle. If you run one, accept the sleep guard in Full Install (or *tuning → 6*) so the server stays reachable.
+- **Use wired Ethernet and a fixed address** (a DHCP reservation on the router is enough). Streaming and the DNS records for Traefik both depend on the address not changing.
+- **16 GB of RAM or more.** The memory limits and the RAM-backed transcode folders assume it. Raise a limit in `.env` instead of removing it when a container is being killed (see *Configuration reference*).
+- **CPU performance mode (*tuning → 7*) is worth it** on a machine that transcodes or scans in bursts. Leave it off on a low-power box that sits idle most of the day.
+- **Let the OS patch itself** (`unattended-upgrades`) and reboot when asked. After a reboot, run `friendbox --status`.
+
+**Network and access**
+- **Forward only what you use.** For web access that is 80 and 443 to the server. Leave direct container ports (8989, 7878 and so on) closed to the internet and use the HTTPS names Traefik provides.
+- **Change the default credentials** for every service as soon as it starts (menu 5 covers the ones Friendbox manages) and keep the Traefik dashboard local-only, which is the default.
+- **Run torrents through a VPN client container** (qBittorrent VPN or Deluge VPN) and fill in the VPN credentials before the first start.
+
+**Operations**
+- **Set a second backup destination** (Backup menu → 4) on a different disk, and try one restore on a spare machine or folder before you need it.
+- **Back up before big changes.** If an update misbehaves, menu 20 rolls back the script and compose file.
+- **Decide how you want updates.** The default pulls every change from `main` at launch. If you would rather read the changelog first, set `AUTO_UPDATE=0` and update by hand.
+- **Read the pressure lines in `--status`.** CPU, memory or I/O pressure above about 10% for a sustained period means that resource is the bottleneck. Sustained I/O pressure usually points at a slow disk, not the CPU.
+
+---
+
 ## 📋 Full Menu Reference
 
 ### Setup
@@ -444,7 +474,7 @@ All containers share the `medianet` Docker bridge and communicate by container n
 | 16 | Backup & Restore | Create (verified by reading it back), restore, and delete timestamped config backups; optionally copy each one to a second disk or share. Backups stored in `/opt/friendbox/backups/`. |
 | 17 | Teardown | Stops and removes containers (including ones you deselected earlier), removes Docker network. Config and data preserved. |
 | 18 | Full Reset | Uninstalls everything — containers, images, configs, tuning, zram swap and the `friendbox` binary. Media files and backups are NOT deleted. Requires typing `RESET` to confirm. The config folder is not deleted if `CONFIG_ROOT` is `/`, a system directory, a home directory, a mount point or contains your media root. |
-| 19 | System performance tuning | Apply or revert host kernel tunings optimised for a Docker media server workload (swappiness, dirty ratios, socket buffers, BBR congestion control, connection-tracking limit, inotify limits, THP, Docker pull concurrency). Shows current values, swap/zram status and Docker daemon settings; option 5 toggles zram swap; option 6 (desktop hosts only) disables or restores automatic suspend. Revert restores the values that were active before tuning. |
+| 19 | System performance tuning | Apply or revert host kernel tunings optimised for a Docker media server workload (swappiness, dirty ratios, socket buffers, BBR congestion control, connection-tracking limit, inotify limits, THP, Docker pull concurrency). Shows current values, swap/zram status and Docker daemon settings; option 5 toggles zram swap; option 6 (desktop hosts only) disables or restores automatic suspend; option 7 switches the CPU to performance mode (power profile on desktops, governor on servers; saves and restores the previous setting); option 8 raises read-ahead and sets the `mq-deadline` scheduler on spinning disks in the pool. Revert restores the values that were active before tuning. |
 | 20 | Roll back last update | Restores the `setup.sh` and `docker-compose.yml` that the last update replaced (saved in `/opt/friendbox/.prev`), switches auto-update off and relaunches. Run it again to go forward. |
 | 21 | Status & boot self-check | Same read-only report as `friendbox --status`: versions, desktop/server, sleep and swap state, Docker settings, container health and the boot self-check. |
 
@@ -520,11 +550,12 @@ Settings live in `/opt/friendbox/.env` (menu 3 edits the main ones). Unset means
 | `ZRAM_ENABLED` | auto | `0` disables the automatic zram swap, `1` forces it even when zswap and disk swap exist. Toggle from menu 19 → 5. |
 | `ZRAM_SIZE_PERCENT` | `50` | zram size as a percent of RAM (10–100). |
 | `ZRAM_MAX_MIB` | `16384` | Upper limit for the zram size. |
+| `HDD_READAHEAD_KB` | `2048` | Read-ahead used by *tuning → 8* on spinning pool disks (128–16384). Re-run option 8 after changing it. |
 | `MERGERFS_PASSTHROUGH` | `rw` | FUSE passthrough mode: `rw`, `ro` or `off`. |
 | `MERGERFS_AUTO_UPSTREAM` | `1` | `0` stops Friendbox installing upstream mergerfs. |
 | `MERGERFS_UPSTREAM_VERSION` | `2.42.0` | Upstream mergerfs release to install. |
 
-Set from menus rather than `.env`: the desktop sleep guard (menu 19 → 6), Docker daemon tuning and log rotation (menu 19), and the TLS 1.2 minimum (written once to `traefik/dynamic/tls.yml`; edit that file to change it, then restart Traefik).
+Set from menus rather than `.env`: the desktop sleep guard (menu 19 → 6), CPU performance mode (19 → 7), spinning-disk tuning (19 → 8), Docker daemon tuning and log rotation (menu 19), and the TLS 1.2 minimum (written once to `traefik/dynamic/tls.yml`; edit that file to change it, then restart Traefik).
 
 ### MergerFS FUSE passthrough
 
@@ -656,6 +687,8 @@ Updates arrive automatically at the next `sudo friendbox`. A few versions need a
 ├── .userland_proxy_set               # Present only if Friendbox set Docker's userland-proxy (so Revert removes only that)
 ├── .media_paths_notice               # One-time /data/downloads → /data/media/downloads reminder already shown
 ├── .sleep_masked                     # Present only if Friendbox disabled desktop suspend/hibernate (so it only unmasks its own change)
+├── .cpu_perf_set                     # Present only if Friendbox changed the CPU mode (stores the previous mode)
+├── .hdd_prev                         # Read-ahead/scheduler values before spinning-disk tuning (used to restore)
 ├── .sleep_prompted                   # Desktop sleep question already asked during Full Install
 ├── .dns_config                       # DNS provider credentials (chmod 600)
 ├── docker-compose.yml                # Full service stack (replaced by updates — do not edit)

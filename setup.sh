@@ -31,7 +31,7 @@ INSTALL_FLAG="${INSTALL_DIR}/.installed"
 MEDIA_ROOT="/mnt/media"
 
 # ── Version ───────────────────────────────────────────────────────────────────
-FRIENDBOX_VERSION="3.10.0"
+FRIENDBOX_VERSION="3.10.1"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 info()    { echo -e "${CYAN}[INFO]${RESET}  $*"; }
@@ -7122,6 +7122,8 @@ full_install() {
     fi
   fi
 
+  _aa_wg_prompt
+
   # ── Port conflict check ───────────────────────────────────────────────────────
   check_port_conflicts --interactive || return 1
 
@@ -7597,6 +7599,8 @@ full_reset() {
   _sleep_guard_disable >/dev/null 2>&1 || true
   _cpu_perf_disable >/dev/null 2>&1 || true
   _hdd_tune_revert >/dev/null 2>&1 || true
+  _aa_wg_restore >/dev/null 2>&1 || true
+  rm -f "${INSTALL_DIR}/.apparmor_wg_prompted" "${INSTALL_DIR}/.apparmor_wg_notice" 2>/dev/null || true
 
   # Remove system tuning files if they exist
   local _tune_conf="/etc/sysctl.d/99-friendbox.conf"
@@ -8532,7 +8536,8 @@ setup_system_tuning() {
     fi
     echo "  7) CPU performance mode: $(_cpu_perf_active && echo 'ON — choose to restore' || echo "off (now: $(_cpu_mode_current)) — choose to enable")"
     echo "  8) Spinning-disk tuning: $(_hdd_tune_active && echo 'ON — choose to remove' || echo 'off') (larger read-ahead on HDDs in the pool)"
-    echo "  9) Back"
+    echo "  9) WireGuard AppArmor profiles: $(_aa_wg_state) (needed by wg-easy and VPN clients set to wireguard)"
+    echo "  10) Back"
     echo ""
     read -rp "  Choice: " choice
     case "$choice" in
@@ -8544,7 +8549,8 @@ setup_system_tuning() {
       6) if _is_desktop; then _sleep_guard_toggle || true; else warn "This host does not boot to a graphical login."; fi; pause ;;
       7) _cpu_perf_toggle              || true; pause ;;
       8) _hdd_tune_toggle              || true; pause ;;
-      9) return ;;
+      9) _aa_wg_toggle                 || true; pause ;;
+      10) return ;;
       *) warn "Invalid choice."; sleep 1 ;;
     esac
   done
@@ -8855,6 +8861,123 @@ _perf_report() {
   echo ""
 }
 
+# ── WireGuard containers and the host's AppArmor profiles (3.10.1) ──────────
+# Ubuntu ships an enforcing AppArmor profile for `wg-quick` (the separate `wg` profile was not seen to block anything). It attaches by program path, so they
+# also confine the wg-quick inside a container, even an unconfined/privileged one. It only allows
+# the host's /etc/wireguard, so the container cannot read /config/wireguard/wg0.conf and the tunnel never
+# comes up ("wg-quick: line 40: /config/wireguard/wg0.conf: Permission denied" in the container log).
+_AA_DIR="${_AA_ROOT:-}/etc/apparmor.d"
+_AA_PROFILES="${_AA_ROOT:-}/sys/kernel/security/apparmor/profiles"
+_AA_MARK="${INSTALL_DIR}/.apparmor_wg_disabled"
+
+# True when a container that runs wg-quick is selected: wg-easy always, the VPN clients only on WireGuard.
+_wg_container_selected() {
+  [[ -f "$SELECTED_FILE" ]] || return 1
+  grep -qx 'wgeasy' "$SELECTED_FILE" && return 0
+  if grep -qxE 'qbittorrentvpn|delugevpn' "$SELECTED_FILE"; then
+    local c; c=$(_envget VPN_CLIENT); [[ "${c,,}" == "wireguard" ]] && return 0
+  fi
+  return 1
+}
+
+# Name of the enforcing top-level wg-quick profile (its //ip, //nft, //sysctl children live in the same file). Needs root to read; empty output otherwise.
+_aa_wg_enforcing() {
+  [[ -r "$_AA_PROFILES" ]] || return 0
+  awk '$1=="wg-quick" && $2=="(enforce)"{print $1}' "$_AA_PROFILES" | sort -u
+}
+
+# Running containers that need a restart after the profiles change.
+_wg_running_containers() {
+  command -v docker >/dev/null 2>&1 || return 0
+  local c vc; vc=$(_envget VPN_CLIENT); vc="${vc,,}"
+  for c in wgeasy qbittorrentvpn delugevpn; do
+    [[ "$c" != wgeasy && "$vc" != wireguard ]] && continue
+    docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$c" && echo "$c"
+  done
+  return 0
+}
+
+_aa_wg_disable() {
+  require_root || return 1
+  local n f changed=() c
+  for n in $(_aa_wg_enforcing); do
+    f="${_AA_DIR}/${n}"
+    if [[ ! -f "$f" ]]; then warn "Profile file ${f} not found — cannot turn off '${n}'."; continue; fi
+    mkdir -p "${_AA_DIR}/disable"
+    ln -sf "$f" "${_AA_DIR}/disable/${n}"
+    if apparmor_parser -R "$f" >/dev/null 2>&1; then
+      changed+=("$n")
+    else
+      rm -f "${_AA_DIR}/disable/${n}"; warn "Could not unload the '${n}' profile."
+    fi
+  done
+  if [[ ${#changed[@]} -eq 0 ]]; then info "No enforcing wg-quick profile to turn off."; return 0; fi
+  mkdir -p "$INSTALL_DIR"
+  { [[ -f "$_AA_MARK" ]] && cat "$_AA_MARK"; printf '%s\n' "${changed[@]}"; } | sort -u > "${_AA_MARK}.new" && mv "${_AA_MARK}.new" "$_AA_MARK"
+  success "Turned off the AppArmor profile(s): ${changed[*]} (host-wide, survives reboots; undo from the same menu entry)."
+  for c in $(_wg_running_containers); do
+    info "Restarting ${c} so it retries the tunnel..."; docker restart "$c" >/dev/null 2>&1 || warn "Could not restart ${c}."
+  done
+}
+
+_aa_wg_restore() {
+  [[ -f "$_AA_MARK" ]] || return 0
+  local n f
+  while read -r n; do
+    [[ -n "$n" ]] || continue
+    f="${_AA_DIR}/${n}"
+    rm -f "${_AA_DIR}/disable/${n}"
+    [[ -f "$f" ]] && apparmor_parser -r "$f" >/dev/null 2>&1 || true
+  done < "$_AA_MARK"
+  rm -f "$_AA_MARK"
+  success "AppArmor wg-quick profiles restored."
+}
+
+_aa_wg_state() {
+  if [[ -f "$_AA_MARK" ]]; then echo "OFF (turned off by Friendbox: $(tr '\n' ' ' < "$_AA_MARK"))"
+  elif [[ ! -r "$_AA_PROFILES" ]]; then echo "unknown (needs root)"
+  elif [[ -n "$(_aa_wg_enforcing)" ]]; then echo "ENFORCING ($(_aa_wg_enforcing | tr '\n' ' '))"
+  else echo "not enforcing"; fi
+}
+
+_aa_wg_toggle() {
+  require_root || return 1
+  if [[ -f "$_AA_MARK" ]]; then _aa_wg_restore
+  elif [[ -n "$(_aa_wg_enforcing)" ]]; then _aa_wg_disable
+  else info "Nothing to do: no enforcing wg-quick AppArmor profile on this host."; fi
+}
+
+_aa_wg_explain() {
+  echo -e "  ${BOLD}${YELLOW}WireGuard and AppArmor${RESET}"
+  echo -e "  ${DIM}Ubuntu's AppArmor profile for wg-quick (${1}) is enforcing. It also applies inside containers and${RESET}"
+  echo -e "  ${DIM}blocks them from reading their own WireGuard config, so the VPN tunnel never starts${RESET}"
+  echo -e "  ${DIM}(log: 'wg-quick: ... wg0.conf: Permission denied'). Turning the profile off affects only the${RESET}"
+  echo -e "  ${DIM}wg-quick program; the rest of AppArmor stays on. Undo: tuning menu → 9.${RESET}"
+}
+
+# Full Install: asked once, before any container starts. Default Yes — without it the WireGuard container cannot work.
+_aa_wg_prompt() {
+  _wg_container_selected || return 0
+  local prof; prof=$(_aa_wg_enforcing | tr '\n' ' '); [[ -n "$prof" ]] || return 0
+  [[ -f "${INSTALL_DIR}/.apparmor_wg_prompted" ]] && return 0
+  mkdir -p "$INSTALL_DIR" 2>/dev/null || true; touch "${INSTALL_DIR}/.apparmor_wg_prompted" 2>/dev/null || true
+  echo ""; _aa_wg_explain "${prof% }"
+  local yn; read -rp "  Turn it off now? [Y/n] " yn
+  [[ "${yn:-y}" =~ ^[Nn]$ ]] && { info "Skipped. Do it later from tuning menu → 9 if a WireGuard container fails."; return 0; }
+  _aa_wg_disable || true
+}
+
+# Every launch: a one-time pointer for installs that selected a WireGuard container after Full Install.
+_aa_wg_notice() {
+  [[ $EUID -eq 0 ]] || return 0
+  _wg_container_selected || return 0
+  [[ -f "${INSTALL_DIR}/.apparmor_wg_notice" ]] && return 0
+  local prof; prof=$(_aa_wg_enforcing | tr '\n' ' '); [[ -n "$prof" ]] || return 0
+  touch "${INSTALL_DIR}/.apparmor_wg_notice" 2>/dev/null || true
+  echo ""; _aa_wg_explain "${prof% }"
+  echo -e "  ${DIM}Open: System performance tuning (19) → 9.${RESET}"; echo ""
+}
+
 # Boot self-check. Looks for the class of failure behind the 3.8.3 desktop login loop:
 # an ordering cycle makes systemd silently drop a job at boot. Read-only.
 # _BOOT_TARGET lets tests point it at a probe target.
@@ -8897,6 +9020,20 @@ _boot_selfcheck() {
       _SELFCHECK_PROBLEMS=$((_SELFCHECK_PROBLEMS+1))
     fi
   done
+
+  if _wg_container_selected; then
+    if [[ ! -r "$_AA_PROFILES" ]]; then
+      echo -e "  ${DIM}○ AppArmor check for WireGuard containers needs root${RESET}"
+    else
+      out=$(_aa_wg_enforcing | tr '\n' ' ')
+      if [[ -n "$out" ]]; then
+        echo -e "  ${RED}✘ AppArmor profile(s) enforcing: ${out}— a WireGuard container cannot read its config (tuning menu → 9)${RESET}"
+        _SELFCHECK_PROBLEMS=$((_SELFCHECK_PROBLEMS+1))
+      else
+        echo -e "  ${GREEN}✔ No enforcing AppArmor profile blocks WireGuard containers${RESET}"
+      fi
+    fi
+  fi
 
   out=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | head -8 || true)
   if [[ -n "$out" ]]; then
@@ -9243,7 +9380,7 @@ else
   _migrate_v3
   _migrate_media_paths
   _quic_buffers_ensure
-  if is_installed; then _zram_ensure; _traefik_write_tls; fi
+  if is_installed; then _zram_ensure; _traefik_write_tls; _aa_wg_notice; fi
   ensure_media_root
   _fix_install_dir_ownership
   _launch_media_warning

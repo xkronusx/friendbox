@@ -1,6 +1,6 @@
 # 📦 Friendbox
 
-A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.10.0**
+A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.10.1**
 
 **Includes:** Traefik · Portainer · Plex · Jellyfin · Sonarr · Radarr · Prowlarr · Bazarr · Lidarr · qBittorrent · qBittorrentVPN · DelugeVPN · NZBGet · Seerr · Ombi · Home Assistant · Heimdall · FileZilla · Doplarr · UniFi Network · Actual Budget · WireGuard Easy · Fail2ban · TeamSpeak 6 · Mumble · AMP (game servers) · NetbootXYZ
 
@@ -26,7 +26,7 @@ A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS an
 
 | | |
 |---|---|
-| **Version** | 3.10.0. What changed in each version is on the [Releases page](https://github.com/xkronusx/friendbox/releases) and in [CHANGELOG.md](CHANGELOG.md). |
+| **Version** | 3.10.1. What changed in each version is on the [Releases page](https://github.com/xkronusx/friendbox/releases) and in [CHANGELOG.md](CHANGELOG.md). |
 | **Supported host** | Ubuntu 26.04 LTS and newer, amd64, server or desktop (GNOME) |
 | **Updates** | Every `sudo friendbox` launch pulls the latest `setup.sh` and `docker-compose.yml` from `main` (at most once an hour). Turn it off with `AUTO_UPDATE=0`; undo the last update with menu 20. |
 | **Health check** | `friendbox --status` (or menu 21) prints a read-only report: system, Docker and container health, performance (config disk type, CPU mode, resource pressure, busiest containers) and the boot self-check. |
@@ -474,7 +474,7 @@ None of this is required. It is what tends to make a Friendbox server fast and d
 | 16 | Backup & Restore | Create (verified by reading it back), restore, and delete timestamped config backups; optionally copy each one to a second disk or share. Backups stored in `/opt/friendbox/backups/`. |
 | 17 | Teardown | Stops and removes containers (including ones you deselected earlier), removes Docker network. Config and data preserved. |
 | 18 | Full Reset | Uninstalls everything — containers, images, configs, tuning, zram swap and the `friendbox` binary. Media files and backups are NOT deleted. Requires typing `RESET` to confirm. The config folder is not deleted if `CONFIG_ROOT` is `/`, a system directory, a home directory, a mount point or contains your media root. |
-| 19 | System performance tuning | Apply or revert host kernel tunings optimised for a Docker media server workload (swappiness, dirty ratios, socket buffers, BBR congestion control, connection-tracking limit, inotify limits, THP, Docker pull concurrency). Shows current values, swap/zram status and Docker daemon settings; option 5 toggles zram swap; option 6 (desktop hosts only) disables or restores automatic suspend; option 7 switches the CPU to performance mode (power profile on desktops, governor on servers; saves and restores the previous setting); option 8 raises read-ahead and sets the `mq-deadline` scheduler on spinning disks in the pool. Revert restores the values that were active before tuning. |
+| 19 | System performance tuning | Apply or revert host kernel tunings optimised for a Docker media server workload (swappiness, dirty ratios, socket buffers, BBR congestion control, connection-tracking limit, inotify limits, THP, Docker pull concurrency). Shows current values, swap/zram status and Docker daemon settings; option 5 toggles zram swap; option 6 (desktop hosts only) disables or restores automatic suspend; option 7 switches the CPU to performance mode (power profile on desktops, governor on servers; saves and restores the previous setting); option 8 raises read-ahead and sets the `mq-deadline` scheduler on spinning disks in the pool; option 9 turns Ubuntu's `wg-quick` AppArmor profile off or back on (needed when a WireGuard container is used). Revert restores the values that were active before tuning. |
 | 20 | Roll back last update | Restores the `setup.sh` and `docker-compose.yml` that the last update replaced (saved in `/opt/friendbox/.prev`), switches auto-update off and relaunches. Run it again to go forward. |
 | 21 | Status & boot self-check | Same read-only report as `friendbox --status`: versions, desktop/server, sleep and swap state, Docker settings, container health and the boot self-check. |
 
@@ -689,6 +689,9 @@ Updates arrive automatically at the next `sudo friendbox`. A few versions need a
 ├── .sleep_masked                     # Present only if Friendbox disabled desktop suspend/hibernate (so it only unmasks its own change)
 ├── .cpu_perf_set                     # Present only if Friendbox changed the CPU mode (stores the previous mode)
 ├── .hdd_prev                         # Read-ahead/scheduler values before spinning-disk tuning (used to restore)
+├── .apparmor_wg_disabled             # Present only if Friendbox turned off the wg-quick AppArmor profile (so it only restores its own change)
+├── .apparmor_wg_prompted             # AppArmor/WireGuard question already asked during Full Install
+├── .apparmor_wg_notice               # One-time launch notice about the wg-quick AppArmor profile already shown
 ├── .sleep_prompted                   # Desktop sleep question already asked during Full Install
 ├── .dns_config                       # DNS provider credentials (chmod 600)
 ├── docker-compose.yml                # Full service stack (replaced by updates — do not edit)
@@ -842,6 +845,20 @@ Updates arrive automatically at the next `sudo friendbox`. A few versions need a
 - Confirm the host entered during setup (or `WGEASY_INIT_HOST` if using unattended init) matches your public-facing hostname — WireGuard Easy uses this as the endpoint address in generated client configs.
 - Ensure UDP port 51820 is forwarded on your router to the Friendbox server.
 - Regenerate client configs after changing any settings.
+
+**WireGuard container never connects; log shows `wg-quick: ... /config/wireguard/wg0.conf: Permission denied`** (DelugeVPN or qBittorrent VPN with `VPN_CLIENT=wireguard`, or wg-easy)
+
+Ubuntu's AppArmor profile for `wg-quick` is enforcing on the host and also confines the `wg-quick` program inside containers, so it cannot read `/config/wireguard/wg0.conf` even though the container is privileged. The file permissions look fine and a root `cat` in the container works, which is what makes it confusing. The giveaway is in the kernel log:
+```
+sudo journalctl -k --since "20 min ago" --no-pager | grep -i apparmor
+```
+Lines with `apparmor="DENIED" ... profile="wg-quick"` confirm it. Fix: *System performance tuning (19) → 9*, or by hand:
+```
+sudo ln -sf /etc/apparmor.d/wg-quick /etc/apparmor.d/disable/wg-quick
+sudo apparmor_parser -R /etc/apparmor.d/wg-quick
+sudo docker restart delugevpn
+```
+This is host-wide for the `wg-quick` program only. `friendbox --status` flags it when a WireGuard container is selected. The container shows `health: starting` for up to 3 minutes after a restart; that is normal.
 
 **Black screen or login loop on a desktop install (log shows `Found ordering cycle … friendbox-zram.service`)**
 

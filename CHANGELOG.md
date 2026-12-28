@@ -2,6 +2,20 @@
 
 All notable changes to Friendbox, newest first. The same notes are published on the [Releases page](https://github.com/xkronusx/friendbox/releases). Current status and configuration live in the [README](README.md).
 
+## [3.10.1]
+
+Fixes WireGuard containers failing on Ubuntu 26.04.
+
+| Change | Details |
+|---|---|
+| **WireGuard containers vs the host's AppArmor profile** | Ubuntu enforces an AppArmor profile for `wg-quick`. It attaches by program path, so it also confines the `wg-quick` inside containers, even privileged ones, and denies reading `/config/wireguard/wg0.conf` (and `/etc/passwd`, `/etc/nsswitch.conf`). The container log shows `wg-quick: line 40: /config/wireguard/wg0.conf: Permission denied` and the tunnel never starts; DelugeVPN and qBittorrent VPN on `VPN_CLIENT=wireguard`, and wg-easy, are affected. Found on a real host: the kernel log showed the denials, and removing the profile brought the tunnel up. |
+| **Detection and one-prompt fix** | When a WireGuard container is selected and the profile is enforcing, Full Install asks once (default Yes) before any container starts, every launch shows a one-time pointer if you selected one later, `--status` and the boot self-check flag it, and *System performance tuning → 9* turns the profile off or back on. Friendbox only touches `wg-quick` (the `wg` profile was not seen to block anything), records what it changed, restarts running WireGuard containers, and restores only its own change (also on Full Reset). |
+| **Troubleshooting entry** | README: how to recognise it in the log and kernel journal, with the manual commands. |
+
+> **Testing status:** profile detection, the prompt (accept, decline, asked once), turn-off and restore, scoping to `wg-quick` only (other profiles such as `docker-default` are never touched), and the restart of running containers were tested against a stubbed `/sys`, `/etc/apparmor.d`, `apparmor_parser` and `docker`. The underlying cause was confirmed on a real Ubuntu 26.04 host by hand, not through the new menu code.
+
+---
+
 ## [3.10.0]
 
 Performance diagnostics and two opt-in tunings. Nothing changes on an existing install until you use it.

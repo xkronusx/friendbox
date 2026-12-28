@@ -1,6 +1,6 @@
 # 📦 Friendbox
 
-A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.10.2**
+A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.10.3**
 
 **Includes:** Traefik · Portainer · Plex · Jellyfin · Sonarr · Radarr · Prowlarr · Bazarr · Lidarr · qBittorrent · qBittorrentVPN · DelugeVPN · NZBGet · Seerr · Ombi · Home Assistant · Heimdall · FileZilla · Doplarr · UniFi Network · Actual Budget · WireGuard Easy · Fail2ban · TeamSpeak 6 · Mumble · AMP (game servers) · NetbootXYZ
 
@@ -26,7 +26,7 @@ A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS an
 
 | | |
 |---|---|
-| **Version** | 3.10.2. What changed in each version is on the [Releases page](https://github.com/xkronusx/friendbox/releases) and in [CHANGELOG.md](CHANGELOG.md). |
+| **Version** | 3.10.3. What changed in each version is on the [Releases page](https://github.com/xkronusx/friendbox/releases) and in [CHANGELOG.md](CHANGELOG.md). |
 | **Supported host** | Ubuntu 26.04 LTS and newer, amd64, server or desktop (GNOME) |
 | **Updates** | Every `sudo friendbox` launch pulls the latest `setup.sh` and `docker-compose.yml` from `main` (at most once an hour). Turn it off with `AUTO_UPDATE=0`; undo the last update with menu 20. |
 | **Health check** | `friendbox --status` (or menu 21) prints a read-only report: system, Docker and container health, performance (config disk type, CPU mode, resource pressure, busiest containers) and the boot self-check. |
@@ -435,7 +435,7 @@ None of this is required. It is what tends to make a Friendbox server fast and d
 **Network and access**
 - **Forward only what you use.** For web access that is 80 and 443 to the server. Leave direct container ports (8989, 7878 and so on) closed to the internet and use the HTTPS names Traefik provides.
 - **Change the default credentials** for every service as soon as it starts (menu 5 covers the ones Friendbox manages) and keep the Traefik dashboard local-only, which is the default.
-- **Run torrents through a VPN client container** (qBittorrent VPN or Deluge VPN) and fill in the VPN credentials before the first start. With PIA, pick a region that supports port forwarding (see *Troubleshooting*); a region without it leaves the client stuck on its default strict setting.
+- **Run torrents through a VPN client container** (qBittorrent VPN or Deluge VPN) and fill in the VPN credentials before the first start. With PIA, pick a region that supports port forwarding (see *Troubleshooting*); a region without it leaves the client stuck on its default strict setting. With WireGuard the region is set in Service credentials (menu 5) after the client has started once.
 
 **Operations**
 - **Set a second backup destination** (Backup menu → 4) on a different disk, and try one restore on a spare machine or folder before you need it.
@@ -849,20 +849,27 @@ Updates arrive automatically at the next `sudo friendbox`. A few versions need a
 
 **DelugeVPN or qBittorrent VPN stays on `health: starting` and then unhealthy (PIA); log says `PIA endpoint '...' is NOT in the list of endpoints that support port forwarding`**
 
-The tunnel is up, but PIA only forwards ports on some regions and the container is in strict mode (`STRICT_PORT_FORWARD=yes`), so it will not start Deluge / qBittorrent without a forwarded port. The region comes from the single `.ovpn` file in `<CONFIG_ROOT>/delugevpn/openvpn/` (`qbittorrentvpn` for qBittorrent VPN); this applies to WireGuard too. Fix, best option first:
-1. **Switch to a port-forward region**, for example `ca-toronto`, `ca-montreal`, `ca-ontario`, `ca-vancouver`, `de-frankfurt` or `netherlands`. The log prints the full list. Steps:
-   ```
-   sudo docker stop delugevpn
-   cd /tmp && curl -LO https://www.privateinternetaccess.com/openvpn/openvpn.zip
-   python3 -m zipfile -e openvpn.zip pia-ovpn && ls pia-ovpn | grep -i toronto
-   D=/opt/friendbox/config/delugevpn
-   sudo mkdir -p $D/openvpn.old && sudo mv $D/openvpn/*.ovpn $D/openvpn.old/
-   sudo cp "pia-ovpn/CA Toronto.ovpn" pia-ovpn/ca.rsa.2048.crt pia-ovpn/crl.rsa.2048.pem $D/openvpn/
-   sudo rm -f $D/wireguard/wg0.conf
-   sudo chown -R 1000:1000 $D/openvpn
-   sudo docker start delugevpn
-   ```
-   Keep only one `.ovpn` file in the folder. Use your own `CONFIG_ROOT`, `PUID` and `PGID` if they differ. A good start shows `VPN_REMOTE_SERVER defined as 'ca-toronto...'` and `Successfully assigned incoming port`.
+The tunnel is up, but PIA only forwards ports on some regions and the container is in strict mode (`STRICT_PORT_FORWARD=yes`), so it will not start Deluge / qBittorrent without a forwarded port. Where the region comes from depends on the VPN client. Fix, best option first:
+1. **Switch to a port-forward region**, for example `ca-toronto`, `ca-montreal`, `ca-ontario`, `ca-vancouver`, `netherlands` or `austria` (the log prints the full list).
+   - **WireGuard (`VPN_CLIENT=wireguard`):** the region is the `Endpoint` line in `<CONFIG_ROOT>/delugevpn/wireguard/wg0.conf` (`qbittorrentvpn` for qBittorrent VPN). The image creates that file on its first start, defaulting to `nl-amsterdam`. The `VPN_REMOTE_SERVER` variable and `.ovpn` files are ignored for PIA WireGuard. Easiest: menu 5 → VPN credentials, and enter the region when asked. By hand:
+     ```
+     sudo docker stop delugevpn
+     sudo sed -i 's|^Endpoint = .*|Endpoint = ca-toronto.pvt.site:1337|' /opt/friendbox/config/delugevpn/wireguard/wg0.conf
+     cd /opt/friendbox && sudo docker compose up -d --force-recreate delugevpn
+     ```
+     Write the name as `<region>.pvt.site`. The `<region>.privacy.network` names resolve to a mix of live and dead servers, so the key request fails at random (log: `Line unrecognized: 'PublicKey='`), and the port-forward check matches the `.pvt.site` form. A good start shows `VPN_REMOTE_SERVER defined as 'ca-toronto.pvt.site'` and `Successfully assigned and bound incoming port`. The port changes on every start; the image handles that.
+   - **OpenVPN (`VPN_CLIENT=openvpn`):** the region comes from the single `.ovpn` file in `<CONFIG_ROOT>/delugevpn/openvpn/`:
+     ```
+     sudo docker stop delugevpn
+     cd /tmp && curl -LO https://www.privateinternetaccess.com/openvpn/openvpn.zip
+     python3 -m zipfile -e openvpn.zip pia-ovpn && ls pia-ovpn | grep -i toronto
+     D=/opt/friendbox/config/delugevpn
+     sudo mkdir -p $D/openvpn.old && sudo mv $D/openvpn/*.ovpn $D/openvpn.old/
+     sudo cp "pia-ovpn/CA Toronto.ovpn" pia-ovpn/ca.rsa.2048.crt pia-ovpn/crl.rsa.2048.pem $D/openvpn/
+     sudo chown -R 1000:1000 $D/openvpn
+     sudo docker start delugevpn
+     ```
+     Keep only one `.ovpn` file in the folder. Use your own `CONFIG_ROOT`, `PUID` and `PGID` if they differ.
 2. **Turn strict mode off:** set `STRICT_PORT_FORWARD=no` (menu 5 → VPN, or in `/opt/friendbox/.env`) and redeploy the client. It starts, but with no incoming connections.
 
 VPN credentials are printed in the container log at startup by this image. Do not paste `docker logs` output publicly.

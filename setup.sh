@@ -31,7 +31,7 @@ INSTALL_FLAG="${INSTALL_DIR}/.installed"
 MEDIA_ROOT="/mnt/media"
 
 # ── Version ───────────────────────────────────────────────────────────────────
-FRIENDBOX_VERSION="3.10.2"
+FRIENDBOX_VERSION="3.10.3"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 info()    { echo -e "${CYAN}[INFO]${RESET}  $*"; }
@@ -4007,6 +4007,66 @@ configure_service_credentials() {
   done
 }
 
+# --- PIA + WireGuard region -------------------------------------------------------------------
+# The binhex VPN images read the PIA WireGuard server from the Endpoint line of
+# <CONFIG_ROOT>/<client>/wireguard/wg0.conf (the VPN_REMOTE_SERVER variable is ignored for PIA
+# WireGuard). The name must be the "<region>.pvt.site" form: the port-forward check matches that
+# form, and the "<region>.privacy.network" names resolve to a mix of live and dead servers, so the
+# key request fails at random. _PIA_ROOT is a test hook that prefixes every path.
+_pia_wg_confs() {
+  local root c; root=$(_envget CONFIG_ROOT); root="${root:-/opt/friendbox/config}"
+  for c in delugevpn qbittorrentvpn; do
+    [[ -f "${_PIA_ROOT:-}${root}/${c}/wireguard/wg0.conf" ]] && echo "${_PIA_ROOT:-}${root}/${c}/wireguard/wg0.conf"
+  done
+  return 0
+}
+
+# Normalise "CA Toronto", "ca-toronto", "ca-toronto.privacy.network" to "ca-toronto.pvt.site"; fails on junk.
+_pia_wg_region_name() {
+  local r="${1,,}"; r="${r// /-}"
+  r="${r%.privacy.network}"; r="${r%.pvt.site}"
+  [[ "$r" =~ ^[a-z][a-z0-9-]{1,40}$ ]] || return 1
+  echo "${r}.pvt.site"
+}
+
+_pia_wg_endpoint() { grep -m1 '^Endpoint' "$1" 2>/dev/null | sed 's/^Endpoint[[:space:]]*=[[:space:]]*//; s/:[0-9]*$//' || true; }
+
+# Prints one "<path> <endpoint>" line per wg0.conf whose Endpoint is not a .pvt.site name.
+_pia_wg_endpoint_bad() {
+  local c e
+  for c in $(_pia_wg_confs); do
+    e=$(_pia_wg_endpoint "$c")
+    [[ -n "$e" && "$e" != *.pvt.site ]] && echo "${c} ${e}"
+  done
+  return 0
+}
+
+_pia_wg_region_set() {
+  local confs c cur host input
+  confs=$(_pia_wg_confs)
+  echo ""
+  echo -e "${DIM}  PIA with WireGuard: the region is the Endpoint line in wireguard/wg0.conf. Use a region that${RESET}"
+  echo -e "${DIM}  forwards ports, written as <region>.pvt.site (for example ca-toronto, ca-montreal, ca-ontario,${RESET}"
+  echo -e "${DIM}  ca-vancouver, netherlands, austria). nl-amsterdam does not forward ports.${RESET}"
+  if [[ -z "$confs" ]]; then
+    echo -e "${DIM}  No wg0.conf yet. Start the VPN client once so it creates the file, then open this menu again${RESET}"
+    echo -e "${DIM}  to choose the region.${RESET}"
+    return 0
+  fi
+  for c in $confs; do
+    cur=$(_pia_wg_endpoint "$c")
+    echo "    ${c%/wireguard/wg0.conf}: ${cur:-unknown}"
+  done
+  read -rp "PIA region (Enter to keep): " input
+  [[ -z "$input" ]] && return 0
+  host=$(_pia_wg_region_name "$input") || { warn "Not a valid region name (letters, digits and dashes, e.g. ca-toronto)."; return 0; }
+  for c in $confs; do
+    cp -p "$c" "${c}.bak" 2>/dev/null || true
+    sed -i "s|^Endpoint[[:space:]]*=.*|Endpoint = ${host}:1337|" "$c"
+  done
+  success "Region set to ${host}. Redeploy the VPN client (menu 12) so it takes effect."
+}
+
 _creds_configure_vpn() {
   [[ -f "$ENV_FILE" ]] && source "$ENV_FILE" 2>/dev/null || true
   echo ""
@@ -4023,8 +4083,8 @@ _creds_configure_vpn() {
   if [[ "${VPN_PROV,,}" == "pia" ]]; then
     echo ""
     echo -e "${DIM}  PIA forwards ports only on some regions (for example ca-toronto, ca-montreal, ca-ontario,${RESET}"
-    echo -e "${DIM}  ca-vancouver, de-frankfurt, netherlands; not nl-amsterdam). The region comes from the .ovpn${RESET}"
-    echo -e "${DIM}  file in <CONFIG_ROOT>/<client>/openvpn/. With strict mode on, the client does not start on a${RESET}"
+    echo -e "${DIM}  ca-vancouver, de-frankfurt, netherlands; not nl-amsterdam). OpenVPN takes the region from the${RESET}"
+    echo -e "${DIM}  .ovpn file in <CONFIG_ROOT>/<client>/openvpn/. With strict mode on, the client does not start on a${RESET}"
     echo -e "${DIM}  region without port forwarding. Off: it starts, but without incoming connections.${RESET}"
     local _sp_cur="${STRICT_PORT_FORWARD:-yes}" _sp_def="Y/n"
     [[ "${_sp_cur,,}" == "no" ]] && _sp_def="y/N"
@@ -4034,6 +4094,7 @@ _creds_configure_vpn() {
       n|no)  STRICT_PORT_FORWARD=no ;;
       *)     STRICT_PORT_FORWARD="${_sp_cur,,}" ;;
     esac
+    [[ "${VPN_CLIENT,,}" == "wireguard" ]] && { _pia_wg_region_set || true; }
     echo ""
   fi
   read -rp "VPN username [${VPN_USER:-}]: " input
@@ -9050,6 +9111,17 @@ _boot_selfcheck() {
       else
         echo -e "  ${GREEN}✔ No enforcing AppArmor profile blocks WireGuard containers${RESET}"
       fi
+    fi
+  fi
+
+  if [[ -f "${SELECTED_FILE:-/nonexistent}" ]] && grep -qxE 'qbittorrentvpn|delugevpn' "$SELECTED_FILE" \
+     && [[ "$(_envget VPN_PROV)" == "pia" && "$(_envget VPN_CLIENT)" == "wireguard" ]]; then
+    out=$(_pia_wg_endpoint_bad)
+    if [[ -n "$out" ]]; then
+      echo -e "  ${YELLOW}! PIA WireGuard Endpoint is not a .pvt.site name (key requests fail at random, port-forward check can reject it):${RESET}"
+      echo "$out" | sed 's/^/      /'
+      echo -e "      ${DIM}Fix: Service credentials (menu 5) → VPN, then redeploy the client.${RESET}"
+      _SELFCHECK_PROBLEMS=$((_SELFCHECK_PROBLEMS+1))
     fi
   fi
 

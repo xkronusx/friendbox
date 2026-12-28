@@ -2,6 +2,22 @@
 
 All notable changes to Friendbox, newest first. The same notes are published on the [Releases page](https://github.com/xkronusx/friendbox/releases). Current status and configuration live in the [README](README.md).
 
+## [3.10.3]
+
+PIA with WireGuard: choosing a port-forward region that actually works.
+
+| Change | Details |
+|---|---|
+| **Region setting for PIA + WireGuard** | Menu 5 → VPN credentials now asks for the PIA region when the client is WireGuard. It writes the `Endpoint` line of `wireguard/wg0.conf` for Deluge VPN and qBittorrent VPN (a `wg0.conf.bak` is kept). The file only exists after the client's first start, so on a fresh install start the client once and open the menu again. |
+| **What was wrong in 3.10.2** | The 3.10.2 README and changelog said the region comes from the `.ovpn` file "for WireGuard too". That is wrong: for PIA WireGuard the image reads the server from `wg0.conf`, and neither the `.ovpn` files nor a `VPN_REMOTE_SERVER` variable are used. Verified on a real host (container log: `VPN_REMOTE_SERVER not defined … defaulting to 'nl-amsterdam'` with the Toronto `.ovpn` files in place, and an environment override that the container received but the image ignored). The `.ovpn` steps remain correct for OpenVPN. |
+| **Use `<region>.pvt.site` names** | On the same host, `<region>.privacy.network` names such as `ca-toronto` resolved to a mix of servers, about half of which do not answer on port 1337. The image's key request then failed at random and wrote an empty `PublicKey` (`Line unrecognized: 'PublicKey='`). The `.pvt.site` names resolved only to working servers, and the port-forward check matches that form. With `ca-toronto.pvt.site` the tunnel came up, a port was assigned and the container went healthy. |
+| **Boot self-check** | Flags a PIA WireGuard `Endpoint` that is not a `.pvt.site` name. |
+| **Docs** | README Troubleshooting entry rewritten with separate WireGuard and OpenVPN steps. The 3.2.0 note on NZBGet now says `DestDir`/`InterDir` and to leave `MainDir` at `/config`; the older text said `MainDir`, which would break NZBGet. |
+
+> **Testing status:** the region setting and the Endpoint check function were tested with a fake config tree (name normalisation, rejects junk input, edits both clients, keeps a backup, keeps the key in place, handles a missing file). The region switch itself was run end to end on a real Ubuntu 26.04 host with Deluge VPN, PIA, WireGuard and `ca-toronto.pvt.site`. Not tested: qBittorrent VPN with WireGuard (same image scripts, same file layout), and regions other than Toronto.
+
+---
+
 ## [3.10.2]
 
 PIA port forwarding for the VPN download clients.
@@ -10,7 +26,7 @@ PIA port forwarding for the VPN download clients.
 |---|---|
 | **`STRICT_PORT_FORWARD` setting** | qBittorrent VPN had `STRICT_PORT_FORWARD=yes` hard-coded and Deluge VPN used the image default (also `yes`). Both now read `${STRICT_PORT_FORWARD:-yes}` from `.env`, so behaviour is unchanged until you set it. Menu 5 (VPN credentials) asks for it when the provider is PIA. `no` lets the client start on a region without port forwarding, at the cost of incoming connections. |
 | **Why it matters** | PIA forwards ports on only some regions. On a region without it (found on a real host: `nl-amsterdam`), strict mode keeps the client from starting, so the container sits on `health: starting` and then unhealthy even though the VPN tunnel is up. |
-| **README** | New Troubleshooting entry with the exact log line and the steps to switch region (download PIA's OpenVPN pack, swap the single `.ovpn` file), a configuration reference row and a best-practices note. |
+| **README** | New Troubleshooting entry with the exact log line and the steps to switch region (download PIA's OpenVPN pack, swap the single `.ovpn` file; this is correct for OpenVPN only, see 3.10.3 for WireGuard), a configuration reference row and a best-practices note. |
 
 > **Testing status:** the compose file validates for every profile and renders `STRICT_PORT_FORWARD` as `yes` by default and `no` when set; the menu-5 prompt (PIA only, keeps the current value on Enter, writes `.env`) was tested with scripted input. The region-switch steps follow the image's documented behaviour but were not run end to end here.
 
@@ -236,7 +252,7 @@ Performance release. **One change affects existing installs:** the downloads pat
 
 The compose change takes effect when containers are recreated (menu 12 → 1). On the first launch after the update Friendbox prints a one-time reminder if it finds containers still using the old `/data/downloads` mount. Then:
 
-1. **Download clients:** set the default save path to `/data/media/downloads` (qBittorrent: Options → Downloads; Deluge: Preferences → Downloads; NZBGet: `MainDir`). A Deluge `core.conf` still holding Friendbox's untouched defaults is updated for you.
+1. **Download clients:** set the default save path to `/data/media/downloads` (qBittorrent: Options → Downloads; Deluge: Preferences → Downloads; NZBGet: Settings → Paths → `DestDir` and `InterDir`, leaving `MainDir` at `/config`, which holds NZBGet's queue and scripts). A Deluge `core.conf` still holding Friendbox's untouched defaults is updated for you.
 2. **Existing torrents:** point them at the new path (qBittorrent: right-click → *Set location*; Deluge: *Move storage*), otherwise they show missing files.
 3. **Sonarr / Radarr / Lidarr:** update the download client path or category to `/data/media/downloads`. Library root folders (`/data/media/tv`, `/data/media/movies`, `/data/media/music`) do **not** change, and neither do Plex, Jellyfin or Bazarr.
 4. Keep **Settings → Media Management → Use Hardlinks instead of Copy** ticked. On a MergerFS pool the hardlink is created on the same disk as the downloaded file (tested, including when the library folder did not yet exist on that disk), so no extra pool settings are needed. A hardlink can never span two physical disks: if a download and its library folder genuinely live on different filesystems, the import still copies.

@@ -1,6 +1,6 @@
 # 📦 Friendbox
 
-A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.10.1**
+A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.10.2**
 
 **Includes:** Traefik · Portainer · Plex · Jellyfin · Sonarr · Radarr · Prowlarr · Bazarr · Lidarr · qBittorrent · qBittorrentVPN · DelugeVPN · NZBGet · Seerr · Ombi · Home Assistant · Heimdall · FileZilla · Doplarr · UniFi Network · Actual Budget · WireGuard Easy · Fail2ban · TeamSpeak 6 · Mumble · AMP (game servers) · NetbootXYZ
 
@@ -26,7 +26,7 @@ A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS an
 
 | | |
 |---|---|
-| **Version** | 3.10.1. What changed in each version is on the [Releases page](https://github.com/xkronusx/friendbox/releases) and in [CHANGELOG.md](CHANGELOG.md). |
+| **Version** | 3.10.2. What changed in each version is on the [Releases page](https://github.com/xkronusx/friendbox/releases) and in [CHANGELOG.md](CHANGELOG.md). |
 | **Supported host** | Ubuntu 26.04 LTS and newer, amd64, server or desktop (GNOME) |
 | **Updates** | Every `sudo friendbox` launch pulls the latest `setup.sh` and `docker-compose.yml` from `main` (at most once an hour). Turn it off with `AUTO_UPDATE=0`; undo the last update with menu 20. |
 | **Health check** | `friendbox --status` (or menu 21) prints a read-only report: system, Docker and container health, performance (config disk type, CPU mode, resource pressure, busiest containers) and the boot self-check. |
@@ -435,7 +435,7 @@ None of this is required. It is what tends to make a Friendbox server fast and d
 **Network and access**
 - **Forward only what you use.** For web access that is 80 and 443 to the server. Leave direct container ports (8989, 7878 and so on) closed to the internet and use the HTTPS names Traefik provides.
 - **Change the default credentials** for every service as soon as it starts (menu 5 covers the ones Friendbox manages) and keep the Traefik dashboard local-only, which is the default.
-- **Run torrents through a VPN client container** (qBittorrent VPN or Deluge VPN) and fill in the VPN credentials before the first start.
+- **Run torrents through a VPN client container** (qBittorrent VPN or Deluge VPN) and fill in the VPN credentials before the first start. With PIA, pick a region that supports port forwarding (see *Troubleshooting*); a region without it leaves the client stuck on its default strict setting.
 
 **Operations**
 - **Set a second backup destination** (Backup menu → 4) on a different disk, and try one restore on a spare machine or folder before you need it.
@@ -550,6 +550,7 @@ Settings live in `/opt/friendbox/.env` (menu 3 edits the main ones). Unset means
 | `ZRAM_ENABLED` | auto | `0` disables the automatic zram swap, `1` forces it even when zswap and disk swap exist. Toggle from menu 19 → 5. |
 | `ZRAM_SIZE_PERCENT` | `50` | zram size as a percent of RAM (10–100). |
 | `ZRAM_MAX_MIB` | `16384` | Upper limit for the zram size. |
+| `STRICT_PORT_FORWARD` | `yes` | qBittorrent VPN and Deluge VPN with PIA. `yes`: the client does not start unless the VPN region assigns a forwarded port. `no`: it starts anyway, without incoming connections (slower seeding). Also asked in Service credentials (menu 5) when the provider is PIA. |
 | `HDD_READAHEAD_KB` | `2048` | Read-ahead used by *tuning → 8* on spinning pool disks (128–16384). Re-run option 8 after changing it. |
 | `MERGERFS_PASSTHROUGH` | `rw` | FUSE passthrough mode: `rw`, `ro` or `off`. |
 | `MERGERFS_AUTO_UPSTREAM` | `1` | `0` stops Friendbox installing upstream mergerfs. |
@@ -845,6 +846,26 @@ Updates arrive automatically at the next `sudo friendbox`. A few versions need a
 - Confirm the host entered during setup (or `WGEASY_INIT_HOST` if using unattended init) matches your public-facing hostname — WireGuard Easy uses this as the endpoint address in generated client configs.
 - Ensure UDP port 51820 is forwarded on your router to the Friendbox server.
 - Regenerate client configs after changing any settings.
+
+**DelugeVPN or qBittorrent VPN stays on `health: starting` and then unhealthy (PIA); log says `PIA endpoint '...' is NOT in the list of endpoints that support port forwarding`**
+
+The tunnel is up, but PIA only forwards ports on some regions and the container is in strict mode (`STRICT_PORT_FORWARD=yes`), so it will not start Deluge / qBittorrent without a forwarded port. The region comes from the single `.ovpn` file in `<CONFIG_ROOT>/delugevpn/openvpn/` (`qbittorrentvpn` for qBittorrent VPN); this applies to WireGuard too. Fix, best option first:
+1. **Switch to a port-forward region**, for example `ca-toronto`, `ca-montreal`, `ca-ontario`, `ca-vancouver`, `de-frankfurt` or `netherlands`. The log prints the full list. Steps:
+   ```
+   sudo docker stop delugevpn
+   cd /tmp && curl -LO https://www.privateinternetaccess.com/openvpn/openvpn.zip
+   python3 -m zipfile -e openvpn.zip pia-ovpn && ls pia-ovpn | grep -i toronto
+   D=/opt/friendbox/config/delugevpn
+   sudo mkdir -p $D/openvpn.old && sudo mv $D/openvpn/*.ovpn $D/openvpn.old/
+   sudo cp "pia-ovpn/CA Toronto.ovpn" pia-ovpn/ca.rsa.2048.crt pia-ovpn/crl.rsa.2048.pem $D/openvpn/
+   sudo rm -f $D/wireguard/wg0.conf
+   sudo chown -R 1000:1000 $D/openvpn
+   sudo docker start delugevpn
+   ```
+   Keep only one `.ovpn` file in the folder. Use your own `CONFIG_ROOT`, `PUID` and `PGID` if they differ. A good start shows `VPN_REMOTE_SERVER defined as 'ca-toronto...'` and `Successfully assigned incoming port`.
+2. **Turn strict mode off:** set `STRICT_PORT_FORWARD=no` (menu 5 → VPN, or in `/opt/friendbox/.env`) and redeploy the client. It starts, but with no incoming connections.
+
+VPN credentials are printed in the container log at startup by this image. Do not paste `docker logs` output publicly.
 
 **WireGuard container never connects; log shows `wg-quick: ... /config/wireguard/wg0.conf: Permission denied`** (DelugeVPN or qBittorrent VPN with `VPN_CLIENT=wireguard`, or wg-easy)
 

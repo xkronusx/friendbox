@@ -695,7 +695,9 @@ services:
       - LAN_NETWORK=${LAN_NETWORK:-192.168.1.0/24}
       - NAME_SERVERS=1.1.1.1,1.0.0.1
       - WEBUI_PORT=8080
-      - STRICT_PORT_FORWARD=yes
+      # PIA only forwards ports on some regions. 'yes' = do not start the client without a forwarded port
+      # (the image default). Set STRICT_PORT_FORWARD=no in .env to start anyway (no incoming connections).
+      - STRICT_PORT_FORWARD=${STRICT_PORT_FORWARD:-yes}
       - ENABLE_PRIVOXY=no
       - UMASK=002
     volumes:
@@ -764,6 +766,7 @@ services:
       - NAME_SERVERS=1.1.1.1,1.0.0.1
       - DELUGE_DAEMON_LOG_LEVEL=info
       - DELUGE_WEB_LOG_LEVEL=info
+      - STRICT_PORT_FORWARD=${STRICT_PORT_FORWARD:-yes}
       - ENABLE_PRIVOXY=no
       - UMASK=002
     volumes:

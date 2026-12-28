@@ -2,6 +2,20 @@
 
 All notable changes to Friendbox, newest first. The same notes are published on the [Releases page](https://github.com/xkronusx/friendbox/releases). Current status and configuration live in the [README](README.md).
 
+## [3.10.2]
+
+PIA port forwarding for the VPN download clients.
+
+| Change | Details |
+|---|---|
+| **`STRICT_PORT_FORWARD` setting** | qBittorrent VPN had `STRICT_PORT_FORWARD=yes` hard-coded and Deluge VPN used the image default (also `yes`). Both now read `${STRICT_PORT_FORWARD:-yes}` from `.env`, so behaviour is unchanged until you set it. Menu 5 (VPN credentials) asks for it when the provider is PIA. `no` lets the client start on a region without port forwarding, at the cost of incoming connections. |
+| **Why it matters** | PIA forwards ports on only some regions. On a region without it (found on a real host: `nl-amsterdam`), strict mode keeps the client from starting, so the container sits on `health: starting` and then unhealthy even though the VPN tunnel is up. |
+| **README** | New Troubleshooting entry with the exact log line and the steps to switch region (download PIA's OpenVPN pack, swap the single `.ovpn` file), a configuration reference row and a best-practices note. |
+
+> **Testing status:** the compose file validates for every profile and renders `STRICT_PORT_FORWARD` as `yes` by default and `no` when set; the menu-5 prompt (PIA only, keeps the current value on Enter, writes `.env`) was tested with scripted input. The region-switch steps follow the image's documented behaviour but were not run end to end here.
+
+---
+
 ## [3.10.1]
 
 Fixes WireGuard containers failing on Ubuntu 26.04.

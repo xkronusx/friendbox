@@ -31,7 +31,7 @@ INSTALL_FLAG="${INSTALL_DIR}/.installed"
 MEDIA_ROOT="/mnt/media"
 
 # ── Version ───────────────────────────────────────────────────────────────────
-FRIENDBOX_VERSION="3.10.1"
+FRIENDBOX_VERSION="3.10.2"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 info()    { echo -e "${CYAN}[INFO]${RESET}  $*"; }
@@ -3873,6 +3873,7 @@ _creds_show_status() {
     echo -e "  ${DIM}  (External provider credentials — unrelated to WireGuard Easy)${RESET}"
     echo -e "  ${BOLD}VPN provider   :${RESET} ${VPN_PROV:-not set}"
     echo -e "  ${BOLD}VPN client     :${RESET} ${VPN_CLIENT:-not set}"
+    echo -e "  ${BOLD}Strict port fwd:${RESET} ${STRICT_PORT_FORWARD:-yes (default)}"
     echo -e "  ${BOLD}VPN user       :${RESET} ${VPN_USER:-not set}"
     echo -e "  ${BOLD}VPN password   :${RESET} ${VPN_PASS:+[set]}"
     echo -e "  ${BOLD}LAN CIDR       :${RESET} ${LAN_NETWORK:-not set}"
@@ -4019,6 +4020,22 @@ _creds_configure_vpn() {
   VPN_PROV="${input:-${VPN_PROV:-pia}}"
   read -rp "VPN client (openvpn, wireguard) [${VPN_CLIENT:-openvpn}]: " input
   VPN_CLIENT="${input:-${VPN_CLIENT:-openvpn}}"
+  if [[ "${VPN_PROV,,}" == "pia" ]]; then
+    echo ""
+    echo -e "${DIM}  PIA forwards ports only on some regions (for example ca-toronto, ca-montreal, ca-ontario,${RESET}"
+    echo -e "${DIM}  ca-vancouver, de-frankfurt, netherlands; not nl-amsterdam). The region comes from the .ovpn${RESET}"
+    echo -e "${DIM}  file in <CONFIG_ROOT>/<client>/openvpn/. With strict mode on, the client does not start on a${RESET}"
+    echo -e "${DIM}  region without port forwarding. Off: it starts, but without incoming connections.${RESET}"
+    local _sp_cur="${STRICT_PORT_FORWARD:-yes}" _sp_def="Y/n"
+    [[ "${_sp_cur,,}" == "no" ]] && _sp_def="y/N"
+    read -rp "Strict port forwarding (refuse to start without a forwarded port)? [${_sp_def}]: " input
+    case "${input,,}" in
+      y|yes) STRICT_PORT_FORWARD=yes ;;
+      n|no)  STRICT_PORT_FORWARD=no ;;
+      *)     STRICT_PORT_FORWARD="${_sp_cur,,}" ;;
+    esac
+    echo ""
+  fi
   read -rp "VPN username [${VPN_USER:-}]: " input
   VPN_USER="${input:-${VPN_USER:-}}"
   read -srp "VPN password (press Enter to keep existing): " input; echo ""
@@ -4040,10 +4057,11 @@ _creds_configure_vpn() {
   LAN_NETWORK="${input:-${LAN_NETWORK:-${lan_default}}}"
 
   local var
-  for var in VPN_PROV VPN_CLIENT VPN_USER VPN_PASS LAN_NETWORK; do
+  STRICT_PORT_FORWARD="${STRICT_PORT_FORWARD:-yes}"
+  for var in VPN_PROV VPN_CLIENT VPN_USER VPN_PASS LAN_NETWORK STRICT_PORT_FORWARD; do
     _cred_ok "$var" "${!var}" || return 1
   done
-  for var in VPN_PROV VPN_CLIENT VPN_USER VPN_PASS LAN_NETWORK; do
+  for var in VPN_PROV VPN_CLIENT VPN_USER VPN_PASS LAN_NETWORK STRICT_PORT_FORWARD; do
     sed -i "/^${var}=/d" "$ENV_FILE" 2>/dev/null || true
     # Single-quote the value so special characters (e.g. $ in passwords) are
     # written literally and not expanded when .env is later sourced by bash.

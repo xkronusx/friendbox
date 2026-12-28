@@ -1,6 +1,6 @@
 # 📦 Friendbox
 
-A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.10.3**
+A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS and newer. **Version 3.11.0**
 
 **Includes:** Traefik · Portainer · Plex · Jellyfin · Sonarr · Radarr · Prowlarr · Bazarr · Lidarr · qBittorrent · qBittorrentVPN · DelugeVPN · NZBGet · Seerr · Ombi · Home Assistant · Heimdall · FileZilla · Doplarr · UniFi Network · Actual Budget · WireGuard Easy · Fail2ban · TeamSpeak 6 · Mumble · AMP (game servers) · NetbootXYZ
 
@@ -26,10 +26,10 @@ A fully automated, menu-driven Docker media server stack for Ubuntu 26.04 LTS an
 
 | | |
 |---|---|
-| **Version** | 3.10.3. What changed in each version is on the [Releases page](https://github.com/xkronusx/friendbox/releases) and in [CHANGELOG.md](CHANGELOG.md). |
+| **Version** | 3.11.0. What changed in each version is on the [Releases page](https://github.com/xkronusx/friendbox/releases) and in [CHANGELOG.md](CHANGELOG.md). |
 | **Supported host** | Ubuntu 26.04 LTS and newer, amd64, server or desktop (GNOME) |
 | **Updates** | Every `sudo friendbox` launch pulls the latest `setup.sh` and `docker-compose.yml` from `main` (at most once an hour). Turn it off with `AUTO_UPDATE=0`; undo the last update with menu 20. |
-| **Health check** | `friendbox --status` (or menu 21) prints a read-only report: system, Docker and container health, performance (config disk type, CPU mode, resource pressure, busiest containers) and the boot self-check. |
+| **Health check** | `friendbox --status` (or menu 21) prints a read-only report: system, Docker and container health, performance (config disk type, SSD TRIM, CPU mode, resource pressure, busiest containers) and the boot self-check. |
 | **Tested on real hardware** | Only partly. The stack is tested in a sandbox (stubbed Docker, `docker compose config` for every profile, `systemd-analyze` on a model of the boot order). Container healthchecks, memory limits, zram, MTU changes and desktop (GNOME) behaviour have not been run end to end on a live 26.04 machine. Report anything odd with the output of `friendbox --status`. |
 
 ---
@@ -422,6 +422,7 @@ None of this is required. It is what tends to make a Friendbox server fast and d
 **Storage**
 - **Put `CONFIG_ROOT` on an SSD.** Sonarr, Radarr, Prowlarr, Bazarr, Lidarr and Jellyfin keep SQLite databases there. On a spinning disk, library scans and the web UIs are slow. The default (`/opt/friendbox/config`) is on the OS disk, which is normally an SSD. `--status` and Full Install warn if it is not. Virtual machines often report an SSD as spinning; ignore the warning if that is you.
 - **Keep media, downloads and the library under one `MEDIA_ROOT`.** That single tree is what lets Sonarr, Radarr and Lidarr hardlink instead of copying. On a MergerFS pool, leave the default policies alone.
+- **Keep SSD TRIM on.** Ubuntu runs `fstrim.timer` weekly by default, which keeps SSDs fast over time. `--status` and the boot self-check warn if you have an SSD under the config folder or media pool and the timer is off (fix: `sudo systemctl enable --now fstrim.timer`). Friendbox only reports this and never changes it.
 - **Use spinning disks for bulk media only.** On pools with HDDs, turn on *System performance tuning → 8* (larger read-ahead).
 - **A pool is not a backup.** Friendbox backs up configuration, not your media files. Keep a second copy of anything you cannot re-download, and install `smartmontools` (outside Friendbox) so a failing disk warns you.
 

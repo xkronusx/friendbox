@@ -2,6 +2,20 @@
 
 All notable changes to Friendbox, newest first. The same notes are published on the [Releases page](https://github.com/xkronusx/friendbox/releases). Current status and configuration live in the [README](README.md).
 
+## [3.11.0]
+
+SSD TRIM check.
+
+| Change | Details |
+|---|---|
+| **TRIM check** | `friendbox --status` (Performance section) and the boot self-check now look at the disks under the config folder and the media pool. If any is an SSD that supports discard and `fstrim.timer` is off, they warn and print `sudo systemctl enable --now fstrim.timer`. If the timer is on, status shows the disks it covers. Hard disks, disks without discard support and unknown devices are ignored. Ubuntu enables the timer by default, so most hosts see a green line. |
+| **Read-only** | Friendbox never changes the timer; it only reports. |
+| **README** | New *Storage* best-practice note, and the status description mentions TRIM. |
+
+> **Testing status:** `_ssd_disks` and `_trim_check` were tested with a fake `/sys` and stubbed `systemctl` (SSD plus NVMe, a disk without discard, an HDD-only host, an unknown device, a MergerFS branch list, timer on and off). Not run against real disks here.
+
+---
+
 ## [3.10.3]
 
 PIA with WireGuard: choosing a port-forward region that actually works.

@@ -31,7 +31,7 @@ INSTALL_FLAG="${INSTALL_DIR}/.installed"
 MEDIA_ROOT="/mnt/media"
 
 # ── Version ───────────────────────────────────────────────────────────────────
-FRIENDBOX_VERSION="3.10.3"
+FRIENDBOX_VERSION="3.11.0"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 info()    { echo -e "${CYAN}[INFO]${RESET}  $*"; }
@@ -8898,6 +8898,31 @@ _psi_line() {  # label resource kind
   fi
 }
 
+# SSDs under the config folder and the media pool that can discard (TRIM). Prints "<disk>" per line.
+# _TRIM_SYS is a test hook for /sys/block.
+_ssd_disks() {
+  local -a paths=(); local k m c p d r
+  _mergerfs_load_modes 2>/dev/null || true
+  for k in "${!DISK_MODES[@]}"; do paths+=("$k"); done
+  if [[ ${#paths[@]} -eq 0 ]]; then m=$(_envget MEDIA_ROOT); [[ -n "$m" ]] && paths+=("$m"); fi
+  c=$(_envget CONFIG_ROOT); paths+=("${c:-/opt/friendbox/config}")
+  for p in "${paths[@]}"; do
+    while [[ ! -e "$p" && "$p" != "/" && -n "$p" ]]; do p=$(dirname "$p"); done
+    while read -r d r; do
+      [[ "$r" == 0 ]] || continue
+      [[ "$(cat "${_TRIM_SYS:-/sys/block}/${d}/queue/discard_max_bytes" 2>/dev/null || echo 0)" -gt 0 ]] && echo "$d"
+    done < <(_base_disks_of "$p")
+  done | sort -u
+}
+
+# 0 = fine (or nothing to trim), 1 = SSDs found but fstrim.timer is off. Sets _TRIM_DISKS.
+_trim_check() {
+  _TRIM_DISKS=$(_ssd_disks | tr '\n' ' '); _TRIM_DISKS="${_TRIM_DISKS% }"
+  [[ -n "$_TRIM_DISKS" ]] || return 0
+  systemctl is-enabled fstrim.timer >/dev/null 2>&1 && return 0
+  return 1
+}
+
 _perf_report() {
   local v ok="${GREEN}✔${RESET}" no="${YELLOW}○${RESET}"
   echo -e "  ${BOLD}Performance${RESET}"
@@ -8906,6 +8931,12 @@ _perf_report() {
     0) echo -e "    Config disk  ${ok} ${_CFG_DISK} (not spinning)" ;;
     1) echo -e "    Config disk  ${no} ${_CFG_DISK} reports as spinning — databases will be slow (VMs often misreport)" ;;
     *) echo "    Config disk  could not be determined" ;;
+  esac
+
+  _trim_check; case $? in
+    0) if [[ -n "$_TRIM_DISKS" ]]; then echo -e "    SSD TRIM     ${ok} fstrim.timer is on (${_TRIM_DISKS})"
+       else echo "    SSD TRIM     no SSDs under the config folder or media pool"; fi ;;
+    *) echo -e "    SSD TRIM     ${no} SSD(s) ${_TRIM_DISKS} but fstrim.timer is off — run: sudo systemctl enable --now fstrim.timer" ;;
   esac
 
   v=$(_cpu_mode_current)
@@ -9123,6 +9154,11 @@ _boot_selfcheck() {
       echo -e "      ${DIM}Fix: Service credentials (menu 5) → VPN, then redeploy the client.${RESET}"
       _SELFCHECK_PROBLEMS=$((_SELFCHECK_PROBLEMS+1))
     fi
+  fi
+
+  if ! _trim_check; then
+    echo -e "  ${YELLOW}! SSD(s) ${_TRIM_DISKS} are never trimmed: fstrim.timer is off (sudo systemctl enable --now fstrim.timer)${RESET}"
+    _SELFCHECK_PROBLEMS=$((_SELFCHECK_PROBLEMS+1))
   fi
 
   out=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | head -8 || true)
